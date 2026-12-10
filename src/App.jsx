@@ -8,6 +8,7 @@ import { DialogProvider, useAppDialog } from './components/Dialog'
 import { Auth } from './components/Auth'
 import { Header } from './components/Header'
 import { MonthPicker } from './components/MonthPicker'
+import { AccountFilterPicker } from './components/AccountFilterPicker'
 import { MetricCards } from './components/MetricCards'
 import { FinancialPulse } from './components/FinancialPulse'
 import { FlowChart } from './components/FlowChart'
@@ -68,6 +69,7 @@ function MainDashboard({ session, onSignOut }) {
   const [planningSubTab, setPlanningSubTab] = useState('accounts') // 'accounts' | 'savings' | 'categories' | 'budgets'
   const [visitedPlanningTabs, setVisitedPlanningTabs] = useState(() => new Set(['accounts']))
   const [month, setMonth] = useState(getMonthKey(new Date()))
+  const [dashboardAccountId, setDashboardAccountId] = useState('all')
 
   useEffect(() => {
     setVisitedPlanningTabs((prev) => {
@@ -467,14 +469,37 @@ function MainDashboard({ session, onSignOut }) {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  // Calculations
-  const incomes = useMemo(() => calculateTotal(entries, 'income'), [entries])
-  const expenses = useMemo(() => calculateTotal(entries, 'expense'), [entries])
+  // Reseta o filtro do painel caso a conta selecionada tenha sido removida
+  useEffect(() => {
+    if (dashboardAccountId !== 'all' && accounts.length > 0 && !accounts.some((a) => a.id === dashboardAccountId)) {
+      setDashboardAccountId('all')
+    }
+  }, [accounts, dashboardAccountId])
+
+  // Dados filtrados para a aba Visão Geral
+  const dashboardEntries = useMemo(() => {
+    if (dashboardAccountId === 'all') return entries
+    return entries.filter((item) => item.account_id === dashboardAccountId)
+  }, [entries, dashboardAccountId])
+
+  const dashboardAllEntries = useMemo(() => {
+    if (dashboardAccountId === 'all') return allEntries
+    return allEntries.filter((item) => item.type === 'marker' || item.account_id === dashboardAccountId)
+  }, [allEntries, dashboardAccountId])
+
+  const dashboardAccounts = useMemo(() => {
+    if (dashboardAccountId === 'all') return accounts
+    return accounts.filter((acc) => acc.id === dashboardAccountId)
+  }, [accounts, dashboardAccountId])
+
+  // Calculations (escopo da Visão Geral)
+  const incomes = useMemo(() => calculateTotal(dashboardEntries, 'income'), [dashboardEntries])
+  const expenses = useMemo(() => calculateTotal(dashboardEntries, 'expense'), [dashboardEntries])
 
   const previousKey = changeMonth(month, -1)
   const previousEntries = useMemo(() => {
-    return allEntries.filter((item) => item.type !== 'marker' && getEffectiveMonth(item) === previousKey)
-  }, [allEntries, previousKey])
+    return dashboardAllEntries.filter((item) => item.type !== 'marker' && getEffectiveMonth(item) === previousKey)
+  }, [dashboardAllEntries, previousKey])
   const previousIncomes = useMemo(() => calculateTotal(previousEntries, 'income'), [previousEntries])
   const previousExpenses = useMemo(() => calculateTotal(previousEntries, 'expense'), [previousEntries])
 
@@ -483,7 +508,8 @@ function MainDashboard({ session, onSignOut }) {
     return Array.from(new Set([...categories, ...fromEntries]))
   }, [categories, entries])
 
-  const expensesByCategory = useMemo(() => {
+  // Mantém totais globais para o painel de Orçamentos (aba Planejamento)
+  const globalExpensesByCategory = useMemo(() => {
     return Object.fromEntries(
       allKnownCategories.map((cat) => [
         cat,
@@ -498,6 +524,23 @@ function MainDashboard({ session, onSignOut }) {
       ])
     )
   }, [entries, allKnownCategories])
+
+  const expensesByCategory = useMemo(() => {
+    if (dashboardAccountId === 'all') return globalExpensesByCategory
+    return Object.fromEntries(
+      allKnownCategories.map((cat) => [
+        cat,
+        dashboardEntries
+          .filter(
+            (item) =>
+              item.type === 'expense' &&
+              !isNeutralEntry(item) &&
+              item.category === cat
+          )
+          .reduce((sum, item) => sum + Number(item.amount), 0)
+      ])
+    )
+  }, [dashboardAccountId, globalExpensesByCategory, dashboardEntries, allKnownCategories])
 
   const groupedCategories = useMemo(() => {
     return allKnownCategories
@@ -599,7 +642,19 @@ function MainDashboard({ session, onSignOut }) {
     }
 
     const isCreditPurchase = draft.type === 'expense' && draft.payment_method === 'credit'
-    const affectsBalance = isCreditPurchase ? true : (draft.affects_balance !== false)
+    const isExplicitTransfer = draft.category === 'Transferencia'
+    const isCaixinhaCategory = draft.category === 'Caixinha'
+    const affectsBalance = isCreditPurchase
+      ? true
+      : isExplicitTransfer
+      ? false
+      : isCaixinhaCategory
+      ? draft.affects_balance !== false
+      : true
+    const resolvedPaymentMethod =
+      !isExplicitTransfer && draft.payment_method === 'transfer'
+        ? 'other'
+        : draft.payment_method || null
     const isPaidVal = draft.is_paid !== false
 
     const payload = {
@@ -610,9 +665,12 @@ function MainDashboard({ session, onSignOut }) {
       date: draft.date,
       affects_balance: affectsBalance,
       show_in_statement: draft.show_in_statement !== false,
-      payment_method: draft.payment_method || null,
+      payment_method: resolvedPaymentMethod,
       invoice_month: isCreditPurchase ? (draft.invoice_month || draft.date.slice(0, 7)) : null,
-      is_paid: isPaidVal
+      is_paid: isPaidVal,
+      ...(draft.id && draft.is_invoice_payment && !isExplicitTransfer
+        ? { is_invoice_payment: false }
+        : {})
     }
 
     if (advancedReady) {
@@ -1098,8 +1156,15 @@ function MainDashboard({ session, onSignOut }) {
                 </p>
               </div>
 
-              {/* Seletor de mês visível também na aba de Planejamento (para Orçamentos e Contas) */}
+              {/* Filtro de conta (Visão Geral) + Seletor de mês */}
               <div className="hero-actions-block">
+                {activeTab === 'dashboard' && accounts.length > 0 && (
+                  <AccountFilterPicker
+                    accounts={accounts}
+                    value={dashboardAccountId}
+                    onChange={setDashboardAccountId}
+                  />
+                )}
                 <MonthPicker month={month} onChange={setMonth} />
               </div>
             </section>
@@ -1144,9 +1209,9 @@ function MainDashboard({ session, onSignOut }) {
                 <FinancialAccountsHub
                   userId={session?.user?.id}
                   month={month}
-                  accounts={accounts}
-                  entries={entries}
-                  allEntries={allEntries}
+                  accounts={dashboardAccounts}
+                  entries={dashboardEntries}
+                  allEntries={dashboardAllEntries}
                   onFilterAccount={handleFilterByAccount}
                   onNavigatePlanning={(subTab) => {
                     setActiveTab('planning')
@@ -1159,7 +1224,7 @@ function MainDashboard({ session, onSignOut }) {
                 {/* Charts Grid */}
                 <section className="dashboard-analytics-grid">
                   <FlowChart
-                    entries={allEntries}
+                    entries={dashboardAllEntries}
                     month={month}
                     onSelectMonth={(targetMonth) => setMonth(targetMonth)}
                     onResetMonth={() => setMonth(getMonthKey(new Date()))}
@@ -1174,7 +1239,7 @@ function MainDashboard({ session, onSignOut }) {
                 {/* Quick Transactions Preview */}
                 <section className="dashboard-recent-grid">
                   <TransactionList
-                    entries={entries}
+                    entries={dashboardEntries}
                     accounts={accounts}
                     loading={loading}
                     onEdit={setModal}
@@ -1186,7 +1251,11 @@ function MainDashboard({ session, onSignOut }) {
                     paidMap={paidMap}
                     compact={true}
                     limit={6}
-                    onViewAll={() => setActiveTab('transactions')}
+                    onViewAll={() =>
+                      dashboardAccountId !== 'all'
+                        ? handleFilterByAccount(dashboardAccountId)
+                        : setActiveTab('transactions')
+                    }
                     month={month}
                   />
                 </section>
@@ -1287,7 +1356,7 @@ function MainDashboard({ session, onSignOut }) {
                       <BudgetPanel
                         month={month}
                         budgets={budgets}
-                        expensesByCategory={expensesByCategory}
+                        expensesByCategory={globalExpensesByCategory}
                         onSave={saveBudgets}
                         ready={budgetReady}
                       />

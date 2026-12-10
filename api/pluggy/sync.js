@@ -20,6 +20,7 @@ import {
 } from '../_lib/pluggy.js'
 
 const INSERT_BATCH_SIZE = 100
+const UPDATE_CONCURRENCY = 20
 
 function isoDaysAgo(days) {
   const dt = new Date()
@@ -127,28 +128,28 @@ async function resolveOrCreateLocalAccount({
   return { account: res.data, created: true, balanceMigrationRecommended }
 }
 
-async function fetchExistingExternalIds(supabase) {
-  const ids = new Set()
+async function fetchExistingExternalMap(supabase) {
+  const map = new Map()
   const PAGE_SIZE = 1000
   let from = 0
 
   while (true) {
     const { data, error } = await supabase
       .from('transactions')
-      .select('external_id')
+      .select('id, external_id')
       .eq('external_source', 'pluggy')
       .range(from, from + PAGE_SIZE - 1)
 
     if (error) throw error
     if (!data || data.length === 0) break
     for (const row of data) {
-      if (row.external_id) ids.add(row.external_id)
+      if (row.external_id && row.id) map.set(row.external_id, row.id)
     }
     if (data.length < PAGE_SIZE) break
     from += PAGE_SIZE
   }
 
-  return ids
+  return map
 }
 
 async function fetchExistingManualTransactions(supabase, { dateFrom, dateTo }) {
@@ -196,6 +197,7 @@ export default async function handler(req, res) {
       : {}
     const triggerRefresh = Boolean(body.triggerRefresh)
     const skipProbableDuplicates = Boolean(body.skipProbableDuplicates)
+    const reclassifyExisting = Boolean(body.reclassifyExisting)
     const onlyAccountIds = Array.isArray(body.accountIds) && body.accountIds.length > 0
       ? new Set(body.accountIds.map(String))
       : null
@@ -252,12 +254,12 @@ export default async function handler(req, res) {
       throw upsertConnErr
     }
 
-    const [pluggyAccounts, investments, localAccountsRes, existingExternalIds, manualPool] =
+    const [pluggyAccounts, investments, localAccountsRes, existingExternalMap, manualPool] =
       await Promise.all([
         getPluggyAccounts(itemId, credentials),
         getPluggyInvestments(itemId, credentials),
         supabase.from('accounts').select('*').order('created_at'),
-        fetchExistingExternalIds(supabase),
+        fetchExistingExternalMap(supabase),
         skipProbableDuplicates
           ? fetchExistingManualTransactions(supabase, { dateFrom, dateTo })
           : Promise.resolve([])
@@ -297,11 +299,20 @@ export default async function handler(req, res) {
       resolvedPairs.map(async (pair) => {
         const extAccountId = String(pair.pluggyAccount.id)
         const isCredit = String(pair.pluggyAccount.type || '').toUpperCase() === 'CREDIT'
-        const [rawTransactions, billMonthMap] = await Promise.all([
+        const [rawTransactions, billInfo] = await Promise.all([
           getPluggyTransactions(extAccountId, { dateFrom, dateTo, credentials }),
-          isCredit ? getPluggyCreditCardBills(extAccountId, credentials) : Promise.resolve(new Map())
+          isCredit
+            ? getPluggyCreditCardBills(extAccountId, credentials)
+            : Promise.resolve({ billMonthMap: new Map(), inferredClosingDay: null })
         ])
-        return { ...pair, extAccountId, isCredit, rawTransactions, billMonthMap }
+        return {
+          ...pair,
+          extAccountId,
+          isCredit,
+          rawTransactions,
+          billMonthMap: billInfo.billMonthMap,
+          inferredClosingDay: billInfo.inferredClosingDay
+        }
       })
     )
 
@@ -309,20 +320,63 @@ export default async function handler(req, res) {
     const consumedManualIds = new Set()
     let totalFetched = 0
     let importedCount = 0
+    let reclassifiedCount = 0
     let skippedCount = 0
     let probableDuplicateCount = 0
     const accountDetails = []
 
     for (const entry of fetchedPerAccount) {
-      const { pluggyAccount, localAccount, created, extAccountId, isCredit, rawTransactions, billMonthMap } = entry
+      const {
+        pluggyAccount,
+        localAccount,
+        created,
+        extAccountId,
+        isCredit,
+        rawTransactions,
+        billMonthMap,
+        inferredClosingDay
+      } = entry
       const rowsToInsert = []
+      const rowsToReclassify = []
       let accountSkipped = 0
 
       for (const tx of rawTransactions) {
         const extTxId = tx?.id ? String(tx.id) : ''
         if (!extTxId) continue
 
-        if (existingExternalIds.has(extTxId) || seenInSync.has(extTxId)) {
+        if (seenInSync.has(extTxId)) {
+          accountSkipped += 1
+          continue
+        }
+
+        const existingRowId = existingExternalMap.get(extTxId)
+        if (existingRowId) {
+          if (reclassifyExisting) {
+            const mapped = mapPluggyTransaction({
+              tx,
+              localAccount,
+              pluggyAccount,
+              userId: user.id,
+              billMonthMap,
+              inferredClosingDay
+            })
+            if (mapped) {
+              seenInSync.add(extTxId)
+              rowsToReclassify.push({
+                id: existingRowId,
+                patch: {
+                  description: mapped.description,
+                  category: mapped.category,
+                  payment_method: mapped.payment_method,
+                  affects_balance: mapped.affects_balance,
+                  is_invoice_payment: mapped.is_invoice_payment,
+                  invoice_month: mapped.invoice_month,
+                  is_paid: mapped.is_paid
+                }
+              })
+              continue
+            }
+          }
           accountSkipped += 1
           continue
         }
@@ -332,7 +386,8 @@ export default async function handler(req, res) {
           localAccount,
           pluggyAccount,
           userId: user.id,
-          billMonthMap
+          billMonthMap,
+          inferredClosingDay
         })
         if (!mapped) continue
 
@@ -354,6 +409,15 @@ export default async function handler(req, res) {
 
         seenInSync.add(extTxId)
         rowsToInsert.push(mapped)
+      }
+
+      for (let i = 0; i < rowsToReclassify.length; i += UPDATE_CONCURRENCY) {
+        const batch = rowsToReclassify.slice(i, i + UPDATE_CONCURRENCY)
+        const results = await Promise.all(
+          batch.map(({ id, patch }) => supabase.from('transactions').update(patch).eq('id', id))
+        )
+        const failed = results.find((r) => r.error)
+        if (failed?.error) throw failed.error
       }
 
       let accountImported = rowsToInsert.length
@@ -379,6 +443,7 @@ export default async function handler(req, res) {
 
       totalFetched += rawTransactions.length
       importedCount += accountImported
+      reclassifiedCount += rowsToReclassify.length
       skippedCount += accountSkipped
 
       accountDetails.push({
@@ -395,6 +460,7 @@ export default async function handler(req, res) {
         created,
         fetched: rawTransactions.length,
         imported: accountImported,
+        reclassified: rowsToReclassify.length,
         skipped: accountSkipped
       })
     }
@@ -405,6 +471,7 @@ export default async function handler(req, res) {
 
     const summary = {
       importedCount,
+      reclassifiedCount,
       skippedCount,
       probableDuplicateCount,
       totalFetched,

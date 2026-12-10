@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Unplug,
   X
@@ -214,7 +215,7 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
   }, [widgetOpen, syncingItemId, onClose])
 
   const syncItem = useCallback(
-    async (itemId, { triggerRefresh = false, connectorName = '', accountMapping } = {}) => {
+    async (itemId, { triggerRefresh = false, reclassifyExisting = false, connectorName = '', accountMapping } = {}) => {
       const cleanId = String(itemId || '').trim()
       if (!cleanId) return
 
@@ -234,6 +235,7 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
             itemId: cleanId,
             days,
             triggerRefresh,
+            reclassifyExisting,
             skipProbableDuplicates,
             accountMapping: Object.keys(cleanedMapping).length > 0 ? cleanedMapping : undefined,
             connectorName: connectorName || undefined
@@ -323,6 +325,22 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
     e.preventDefault()
     if (!manualItemId.trim()) return
     await syncItem(manualItemId.trim(), { triggerRefresh: false })
+  }
+
+  const handleReclassify = async (conn) => {
+    const confirmed = await dialog.confirm(
+      `Reclassificar os lançamentos já importados de "${conn.connector_name}" nos últimos ${days} dias? Isso corrige transferências de terceiros, neutraliza Aplicação/Resgate RDB e reservas internas, limpa o separador "|" nas descrições e recalcula o mês da fatura do cartão.`,
+      {
+        title: 'Reclassificar lançamentos sincronizados?',
+        confirmLabel: 'Reclassificar agora'
+      }
+    )
+    if (!confirmed) return
+    await syncItem(conn.item_id, {
+      triggerRefresh: false,
+      reclassifyExisting: true,
+      connectorName: conn.connector_name
+    })
   }
 
   const handleDisconnect = async (conn) => {
@@ -451,6 +469,9 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                 <div className="of-result-content">
                   <strong>
                     Sincronização concluída: {lastResult.summary?.importedCount || 0} novo(s) lançamento(s)
+                    {lastResult.summary?.reclassifiedCount > 0
+                      ? ` • ${lastResult.summary.reclassifiedCount} reclassificado(s)`
+                      : ''}
                   </strong>
                   <p>
                     {lastResult.summary?.skippedCount || 0} ignorado(s)
@@ -652,6 +673,16 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                             >
                               <RefreshCw size={14} className={isSyncing ? 'of-spin' : ''} />
                               <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleReclassify(conn)}
+                              disabled={isBusy || !canConnect}
+                              title="Atualiza categoria, neutralidade (RDB/transferências) e fatura dos lançamentos já importados no período selecionado"
+                            >
+                              <Sparkles size={13} />
+                              <span>Reclassificar</span>
                             </button>
                             <button
                               type="button"

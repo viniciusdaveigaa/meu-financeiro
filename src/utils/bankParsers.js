@@ -100,7 +100,10 @@ export function splitCsvRow(line, delimiter = ';') {
  */
 export function cleanTransactionDescription(rawDesc = '') {
   if (!rawDesc || typeof rawDesc !== 'string') return 'Lançamento'
-  let desc = rawDesc.replace(/\s+/g, ' ').trim()
+  let desc = rawDesc
+    .replace(/\s*\|\s*/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim()
 
   // 1. Limpeza específica de extratos Nubank Pix e transferências
   // Exemplo: "Transferência recebida pelo Pix - SOELTECH DESENVOLVIMENTO - 80.090.244/0001-41 - BCO DO BRASIL S.A. (0001) Agência: 737 Conta: 16500-0"
@@ -132,7 +135,20 @@ export function cleanTransactionDescription(rawDesc = '') {
 
 // Heurística de categoria automática
 export function guessCategory(description = '') {
-  const d = description.toLowerCase()
+  const d = String(description || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+  if (
+    d.includes('resgate rdb') ||
+    d.includes('aplicacao rdb') ||
+    d.includes('dinheiro reservado') ||
+    d.includes('dinheiro guardado') ||
+    d.includes('aplicacao em caixinha') ||
+    d.includes('resgate de caixinha')
+  ) {
+    return 'Caixinha'
+  }
   if (
     d.includes('mercado') ||
     d.includes('supermercado') ||
@@ -215,7 +231,6 @@ export function guessCategory(description = '') {
     d.includes('ted recebida') ||
     d.includes('deposito recebido') ||
     d.includes('recebida pelo pix') ||
-    d.includes('resgate rdb') ||
     d.includes('reembolso')
   ) {
     return 'Salario'

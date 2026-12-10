@@ -192,7 +192,11 @@ export function getEffectiveMonth(item) {
  */
 export function isNeutralEntry(item) {
   if (!item) return false
-  if (item.payment_method === 'transfer' || item.category === 'Transferencia') return true
+  if (item.is_invoice_payment) return true
+  if (item.category === 'Transferencia') return true
+  if (item.payment_method === 'transfer') {
+    return item.affects_balance === false || Boolean(item.transfer_group_id)
+  }
   if (item.payment_method === 'credit') return false
   return item.affects_balance === false
 }

@@ -441,14 +441,23 @@ export async function getPluggyCreditCardBills(accountId, credentials) {
     const data = await pluggyAuthedFetch(`/bills?accountId=${encodeURIComponent(accountId)}`, { credentials })
     const bills = Array.isArray(data?.results) ? data.results : []
     const billMonthMap = new Map()
+    let latestDueDate = ''
+    let inferredClosingDay = null
     for (const bill of bills) {
       if (bill?.id && typeof bill.dueDate === 'string' && bill.dueDate.length >= 7) {
         billMonthMap.set(bill.id, bill.dueDate.slice(0, 7))
+        const closeCandidate = extractDayFromIso(
+          bill.closingDate || bill.balanceCloseDate || bill.periodEnd
+        )
+        if (closeCandidate && bill.dueDate >= latestDueDate) {
+          latestDueDate = bill.dueDate
+          inferredClosingDay = closeCandidate
+        }
       }
     }
-    return billMonthMap
+    return { billMonthMap, inferredClosingDay }
   } catch {
-    return new Map()
+    return { billMonthMap: new Map(), inferredClosingDay: null }
   }
 }
 
@@ -663,7 +672,7 @@ function mapPluggyCategoryFallback(pluggyCategory = '') {
   ) {
     return 'Salario'
   }
-  if (c.includes('transfer') || c.includes('credit card payment') || c.includes('same person')) {
+  if (c.includes('same person') || c.includes('mesma titularidade')) {
     return 'Transferencia'
   }
   if (c.includes('investment') || c.includes('saving')) {
@@ -672,24 +681,54 @@ function mapPluggyCategoryFallback(pluggyCategory = '') {
   return 'Outros'
 }
 
-function isInvoicePaymentDescription(rawText = '', isCreditAccount = false) {
+export function isInternalReserveMovement(rawText = '') {
+  const norm = normalizeText(rawText)
+  if (!norm) return false
+  return (
+    norm.includes('aplicacao rdb') ||
+    norm.includes('resgate rdb') ||
+    norm.includes('dinheiro reservado') ||
+    norm.includes('dinheiro guardado') ||
+    norm.includes('resgate guardado') ||
+    norm.includes('resgate de dinheiro') ||
+    norm.includes('aplicacao em caixinha') ||
+    norm.includes('resgate de caixinha') ||
+    norm.includes('guardar dinheiro') ||
+    norm.includes('guardado com resgate')
+  )
+}
+
+export function isSamePersonTransfer(tx = {}) {
+  const catNorm = normalizeText(tx.category || '')
+  if (catNorm.includes('same person') || catNorm.includes('mesma titularidade')) {
+    return true
+  }
+  const payerDoc = String(tx.paymentData?.payer?.documentNumber?.value || '').replace(/\D/g, '')
+  const receiverDoc = String(tx.paymentData?.receiver?.documentNumber?.value || '').replace(/\D/g, '')
+  return payerDoc.length >= 11 && receiverDoc.length >= 11 && payerDoc === receiverDoc
+}
+
+function isInvoicePaymentDescription(rawText = '', isCreditAccount = false, pluggyCategory = '') {
   const norm = normalizeText(rawText)
 
   if (isCreditAccount) {
+    const catNorm = normalizeText(pluggyCategory)
     return (
       norm.includes('pagamento recebido') ||
       norm.includes('pagamento de fatura') ||
       norm.includes('pagamento fatura') ||
       norm.includes('payment received') ||
-      norm.includes('credit card payment')
+      norm.includes('credit card payment') ||
+      catNorm.includes('credit card payment')
     )
   }
 
+  // Em conta corrente, verifica apenas a descrição (não tx.category) para não neutralizar
+  // boletos pagos a outros bancos (ex.: "Pagamento efetuado|BANCO C6 S.A.") como fatura própria.
   return (
     norm.includes('pagamento de fatura') ||
     norm.includes('pagamento fatura') ||
-    (norm.includes('fatura') && norm.includes('cartao')) ||
-    norm.includes('credit card payment')
+    (norm.includes('fatura') && norm.includes('cartao'))
   )
 }
 
@@ -714,12 +753,12 @@ function extractDayFromIso(isoStr) {
   return day >= 1 && day <= 31 ? day : null
 }
 
-function detectBankPaymentMethod(tx, rawDesc) {
+function detectBankPaymentMethod(tx, rawDesc, { isNeutralTransfer = false } = {}) {
   const op = String(tx.paymentData?.paymentMethod || tx.operationType || '').toUpperCase()
   const norm = normalizeText(rawDesc)
+  if (isNeutralTransfer) return 'transfer'
   if (op.includes('PIX') || norm.includes('pix')) return 'pix'
-  if (op.includes('TED') || op.includes('DOC') || op.includes('TRANSFER')) return 'transfer'
-  if (op.includes('DEBIT') || op.includes('COMPRA') || op.includes('CARTAO')) return 'debit'
+  if (op.includes('DEBIT') || norm.includes('compra no debito') || norm.includes('compra cartao')) return 'debit'
   return 'other'
 }
 
@@ -777,7 +816,14 @@ export function buildLocalAccountDraft({ pluggyAccount, connectorName, userId, n
   }
 }
 
-export function mapPluggyTransaction({ tx, localAccount, pluggyAccount, userId, billMonthMap }) {
+export function mapPluggyTransaction({
+  tx,
+  localAccount,
+  pluggyAccount,
+  userId,
+  billMonthMap,
+  inferredClosingDay = null
+}) {
   if (!tx?.id) return null
 
   const dateStr = String(tx.date || '').slice(0, 10)
@@ -802,14 +848,38 @@ export function mapPluggyTransaction({ tx, localAccount, pluggyAccount, userId, 
   const enrichedDesc = enrichRawDescription(tx, type)
   const cleanedDescription = cleanTransactionDescription(enrichedDesc)
   const merchantName = extractMerchantName(tx.merchant)
+  const combinedDesc = `${enrichedDesc} ${tx.descriptionRaw || ''}`
 
   const isInvoicePayment =
     ((isCreditAccount && type === 'income') || (!isCreditAccount && type === 'expense')) &&
-    isInvoicePaymentDescription(`${enrichedDesc} ${tx.descriptionRaw || ''} ${tx.category || ''}`, isCreditAccount)
+    isInvoicePaymentDescription(combinedDesc, isCreditAccount, tx.category)
+
+  const isInternalReserve =
+    !isCreditAccount && !isInvoicePayment && isInternalReserveMovement(combinedDesc)
+
+  const isSamePerson =
+    !isCreditAccount && !isInvoicePayment && !isInternalReserve && isSamePersonTransfer(tx)
 
   let category = 'Outros'
+  let paymentMethod
+  let affectsBalance = true
+  let invoiceMonth = null
+
   if (isInvoicePayment) {
+    // Evita dupla contagem de compras do cartão (que já entram com affects_balance = true)
     category = 'Transferencia'
+    paymentMethod = 'transfer'
+    affectsBalance = false
+  } else if (isInternalReserve) {
+    // Aplicação/Resgate RDB e reservas automáticas não são receita nem gasto real
+    category = 'Caixinha'
+    paymentMethod = 'other'
+    affectsBalance = false
+  } else if (isSamePerson) {
+    // Transferências entre contas da mesma titularidade permanecem neutras
+    category = 'Transferencia'
+    paymentMethod = 'transfer'
+    affectsBalance = false
   } else {
     const rawGuessed = guessCategory(`${cleanedDescription} ${merchantName}`)
     const guessed = type === 'expense' && rawGuessed === 'Salario' ? 'Outros' : rawGuessed
@@ -819,28 +889,17 @@ export function mapPluggyTransaction({ tx, localAccount, pluggyAccount, userId, 
       const pluggyCat = mapPluggyCategoryFallback(tx.category)
       category = type === 'expense' && pluggyCat === 'Salario' ? 'Outros' : pluggyCat
     }
-  }
 
-  let paymentMethod
-  let affectsBalance = true
-  let invoiceMonth = null
-
-  if (isInvoicePayment) {
-    // Evita dupla contagem de compras do cartão (que já entram com affects_balance = true)
-    paymentMethod = 'transfer'
-    affectsBalance = false
-  } else if (isCreditAccount) {
-    paymentMethod = type === 'expense' ? 'credit' : 'other'
-    invoiceMonth = resolveInvoiceMonth(
-      dateStr,
-      localAccount.closing_day,
-      tx.creditCardMetadata?.billId,
-      billMonthMap
-    )
-  } else {
-    paymentMethod = detectBankPaymentMethod(tx, `${enrichedDesc} ${tx.descriptionRaw || ''}`)
-    if (paymentMethod === 'transfer' && category === 'Transferencia') {
-      affectsBalance = false
+    if (isCreditAccount) {
+      paymentMethod = type === 'expense' ? 'credit' : 'other'
+      invoiceMonth = resolveInvoiceMonth(
+        dateStr,
+        localAccount.closing_day || inferredClosingDay,
+        tx.creditCardMetadata?.billId,
+        billMonthMap
+      )
+    } else {
+      paymentMethod = detectBankPaymentMethod(tx, combinedDesc, { isNeutralTransfer: false })
     }
   }
 
