@@ -84,6 +84,9 @@ export function TransactionModal({
         ...entry,
         id: entry._isDuplicate ? undefined : entry.id,
         installment_group_id: entry._isDuplicate ? undefined : entry.installment_group_id,
+        external_source: entry._isDuplicate ? undefined : entry.external_source,
+        external_id: entry._isDuplicate ? undefined : entry.external_id,
+        external_account_id: entry._isDuplicate ? undefined : entry.external_account_id,
         account_id: entry.account_id || '',
         to_account_id: entry.to_account_id || '',
         payment_method: defaultMethod,
@@ -141,7 +144,11 @@ export function TransactionModal({
 
   const amountValue = inputToAmount(draft.amount)
   const installments = Math.min(Math.max(Number(draft.installments) || 2, 2), 48)
-  const lockedInstallment = Boolean(draft.installment_group_id)
+  const lockedInstallment = Boolean(
+    draft.installment_group_id ||
+    draft.external_source === 'pluggy' ||
+    (editing && Number(entry?.installment_total) > 1)
+  )
 
   const handleQuickAddCat = async (e) => {
     e.preventDefault()

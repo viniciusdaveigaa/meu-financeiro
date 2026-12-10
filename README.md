@@ -32,7 +32,7 @@ No Supabase, em Authentication > URL Configuration, adicione a URL pública da h
 
 ## Open Finance automático (Pluggy / Meu Pluggy)
 
-1. No Supabase (**SQL Editor**), execute também `supabase/migrations/015_pluggy_open_finance.sql`.
+1. No Supabase (**SQL Editor**), execute também `supabase/migrations/015_pluggy_open_finance.sql` e `supabase/migrations/016_pluggy_balances_and_improvements.sql`.
 2. Para uso pessoal gratuito com o Nubank:
    - Crie sua conta em [meu.pluggy.ai](https://meu.pluggy.ai) e conecte seu Nubank via Open Finance.
    - No dashboard da Pluggy (`dashboard.pluggy.ai`), copie `Client ID` e `Client Secret`.

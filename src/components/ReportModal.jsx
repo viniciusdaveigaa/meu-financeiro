@@ -11,7 +11,7 @@ import {
   X
 } from 'lucide-react'
 import { exportToCsv, generatePdfReport } from '../utils/exportImport'
-import { formatMoney, formatMonthName, formatDateLabel } from '../utils/formatters'
+import { formatMoney, formatMonthName, formatDateLabel, isNeutralEntry } from '../utils/formatters'
 import { getCategoryLabel } from '../constants/categories'
 import { useAppDialog } from './Dialog'
 import { Money } from './ui'
@@ -28,10 +28,10 @@ export function ReportModal({
   const accountMap = Object.fromEntries((accounts || []).map((acc) => [acc.id, acc.name]))
 
   const incomes = entries
-    .filter((i) => i.type === 'income' && i.affects_balance !== false)
+    .filter((i) => i.type === 'income' && !isNeutralEntry(i))
     .reduce((sum, i) => sum + Number(i.amount), 0)
   const expenses = entries
-    .filter((i) => i.type === 'expense' && i.affects_balance !== false)
+    .filter((i) => i.type === 'expense' && !isNeutralEntry(i))
     .reduce((sum, i) => sum + Number(i.amount), 0)
   const net = incomes - expenses
   const savingsRate = incomes > 0 ? Math.max(0, Math.round(((incomes - expenses) / incomes) * 100)) : 0
@@ -39,7 +39,7 @@ export function ReportModal({
   // Despesas agrupadas por categoria
   const catTotals = {}
   entries
-    .filter((i) => i.type === 'expense' && i.affects_balance !== false)
+    .filter((i) => i.type === 'expense' && !isNeutralEntry(i))
     .forEach((i) => {
       catTotals[i.category] = (catTotals[i.category] || 0) + Number(i.amount)
     })

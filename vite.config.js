@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 
 const API_ROUTES = {
   '/api/connect-token': () => import('./api/connect-token.js'),
+  '/api/pluggy/accounts': () => import('./api/pluggy/accounts.js'),
   '/api/pluggy/connections': () => import('./api/pluggy/connections.js'),
   '/api/pluggy/sync': () => import('./api/pluggy/sync.js')
 }

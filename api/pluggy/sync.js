@@ -3,9 +3,13 @@ import {
   buildLocalAccountDraft,
   getPluggyAccounts,
   getPluggyCreditCardBills,
+  getPluggyInvestments,
   getPluggyItem,
   getPluggyTransactions,
   handleApiError,
+  isBalanceColumnMissingError,
+  isMeuPluggyConnector,
+  isProbableManualDuplicate,
   isValidItemId,
   mapPluggyTransaction,
   readJsonBody,
@@ -20,6 +24,11 @@ function isoDaysAgo(days) {
   const dt = new Date()
   dt.setUTCDate(dt.getUTCDate() - days)
   return dt.toISOString().slice(0, 10)
+}
+
+function stripBalanceColumns(obj) {
+  const { external_balance, external_available_limit, ...rest } = obj
+  return rest
 }
 
 async function resolveOrCreateLocalAccount({
@@ -38,48 +47,83 @@ async function resolveOrCreateLocalAccount({
   if (mappedAccountId) {
     matched = existingAccounts.find((a) => a.id === mappedAccountId) || null
   }
+  const previousLinked = existingAccounts.find(
+    (a) => a.external_source === 'pluggy' && a.external_id === externalId
+  ) || null
+
   if (!matched) {
-    matched = existingAccounts.find(
-      (a) => a.external_source === 'pluggy' && a.external_id === externalId
-    ) || null
+    matched = previousLinked
+  }
+
+  // Se o usuário remapeou esta conta Pluggy para outra conta local, libera o vínculo externo da anterior
+  if (matched && previousLinked && previousLinked.id !== matched.id) {
+    await supabase
+      .from('accounts')
+      .update({ external_source: null, external_id: null })
+      .eq('id', previousLinked.id)
+    previousLinked.external_source = null
+    previousLinked.external_id = null
   }
 
   if (matched) {
     const updates = {
       external_source: 'pluggy',
       external_id: externalId,
+      external_balance: draft.external_balance,
+      external_available_limit: draft.external_available_limit,
       last_synced_at: nowIso
     }
-    if (draft.kind === 'card' && draft.credit_limit && !Number(matched.credit_limit)) {
+    if (draft.kind === 'card' && draft.credit_limit) {
       updates.credit_limit = draft.credit_limit
     }
-    if (draft.kind === 'card' && draft.closing_day && !matched.closing_day) {
+    if (draft.kind === 'card' && draft.closing_day) {
       updates.closing_day = draft.closing_day
     }
-    if (draft.kind === 'card' && draft.due_day && !matched.due_day) {
+    if (draft.kind === 'card' && draft.due_day) {
       updates.due_day = draft.due_day
     }
 
-    const { data, error } = await supabase
+    let res = await supabase
       .from('accounts')
       .update(updates)
       .eq('id', matched.id)
       .select()
       .single()
 
-    if (error) throw error
-    return { account: data, created: false }
+    let balanceMigrationRecommended = false
+    if (isBalanceColumnMissingError(res.error)) {
+      balanceMigrationRecommended = true
+      res = await supabase
+        .from('accounts')
+        .update(stripBalanceColumns(updates))
+        .eq('id', matched.id)
+        .select()
+        .single()
+    }
+
+    if (res.error) throw res.error
+    return { account: res.data, created: false, balanceMigrationRecommended }
   }
 
-  const { data, error } = await supabase
+  let res = await supabase
     .from('accounts')
     .insert(draft)
     .select()
     .single()
 
-  if (error) throw error
-  existingAccounts.push(data)
-  return { account: data, created: true }
+  let balanceMigrationRecommended = false
+  if (isBalanceColumnMissingError(res.error)) {
+    balanceMigrationRecommended = true
+    res = await supabase
+      .from('accounts')
+      .insert(stripBalanceColumns(draft))
+      .select()
+      .single()
+  }
+
+  if (res.error) throw res.error
+  existingAccounts.push(res.data)
+  return { account: res.data, created: true, balanceMigrationRecommended }
 }
 
 async function fetchExistingExternalIds(supabase) {
@@ -106,6 +150,30 @@ async function fetchExistingExternalIds(supabase) {
   return ids
 }
 
+async function fetchExistingManualTransactions(supabase, { dateFrom, dateTo }) {
+  const rows = []
+  const PAGE_SIZE = 1000
+  let from = 0
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('transactions')
+      .select('id, account_id, date, type, amount, description')
+      .is('external_id', null)
+      .gte('date', dateFrom)
+      .lte('date', dateTo)
+      .range(from, from + PAGE_SIZE - 1)
+
+    if (error) throw error
+    if (!data || data.length === 0) break
+    rows.push(...data)
+    if (data.length < PAGE_SIZE) break
+    from += PAGE_SIZE
+  }
+
+  return rows
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return sendJson(res, 405, { error: 'Método não permitido.' })
@@ -126,22 +194,37 @@ export default async function handler(req, res) {
       ? body.accountMapping
       : {}
     const triggerRefresh = Boolean(body.triggerRefresh)
+    const skipProbableDuplicates = Boolean(body.skipProbableDuplicates)
     const onlyAccountIds = Array.isArray(body.accountIds) && body.accountIds.length > 0
       ? new Set(body.accountIds.map(String))
       : null
 
-    let refreshInfo = null
-    if (triggerRefresh) {
-      refreshInfo = await triggerPluggyItemRefresh(itemId)
-    }
-
-    const item = await getPluggyItem(itemId)
+    let item = await getPluggyItem(itemId)
     const connectorName = String(item?.connector?.name || body.connectorName || 'Open Finance').trim()
     const connectorId = Number(item?.connector?.id) || null
+    const isProxyMeuPluggy = isMeuPluggyConnector(connectorName)
+
+    let refreshInfo = null
+    if (triggerRefresh) {
+      if (isProxyMeuPluggy) {
+        // Proxy items do Meu Pluggy são atualizados automaticamente a cada 24h pelo portal meu.pluggy.ai
+        refreshInfo = {
+          skipped: true,
+          reason: 'Conexões via Meu Pluggy são atualizadas automaticamente a cada 24h.'
+        }
+      } else {
+        refreshInfo = await triggerPluggyItemRefresh(itemId)
+        if (!refreshInfo?.skipped && refreshInfo?.id) {
+          item = refreshInfo
+        }
+      }
+    }
+
     const itemStatus = String(item?.status || 'UPDATED').toUpperCase()
     const nowIso = new Date().toISOString()
+    const dateFrom = isoDaysAgo(days)
+    const dateTo = nowIso.slice(0, 10)
 
-    // Registra ou atualiza a conexão antes de sincronizar contas e lançamentos
     const { error: upsertConnErr } = await supabase
       .from('pluggy_connections')
       .upsert(
@@ -158,37 +241,33 @@ export default async function handler(req, res) {
 
     if (upsertConnErr) throw upsertConnErr
 
-    const pluggyAccounts = await getPluggyAccounts(itemId)
+    const [pluggyAccounts, investments, localAccountsRes, existingExternalIds, manualPool] =
+      await Promise.all([
+        getPluggyAccounts(itemId),
+        getPluggyInvestments(itemId),
+        supabase.from('accounts').select('*').order('created_at'),
+        fetchExistingExternalIds(supabase),
+        skipProbableDuplicates
+          ? fetchExistingManualTransactions(supabase, { dateFrom, dateTo })
+          : Promise.resolve([])
+      ])
+
+    if (localAccountsRes.error) throw localAccountsRes.error
+    const existingAccounts = [...(localAccountsRes.data || [])]
+
     const supportedAccounts = pluggyAccounts.filter((acc) => {
       const t = String(acc?.type || '').toUpperCase()
-      return t === 'BANK' || t === 'CREDIT'
+      return (t === 'BANK' || t === 'CREDIT') && (!onlyAccountIds || onlyAccountIds.has(String(acc.id)))
     })
 
-    const { data: localAccountsData, error: localAccErr } = await supabase
-      .from('accounts')
-      .select('*')
-      .order('created_at')
-
-    if (localAccErr) throw localAccErr
-    const existingAccounts = [...(localAccountsData || [])]
-
-    const dateFrom = isoDaysAgo(days)
-    const dateTo = nowIso.slice(0, 10)
-
-    let totalFetched = 0
-    let importedCount = 0
-    let skippedCount = 0
+    // Resolve contas locais sequencialmente para evitar colisão de remapeamento
+    const resolvedPairs = []
     let createdAccountsCount = 0
-    const accountDetails = []
-
-    const existingExternalIds = await fetchExistingExternalIds(supabase)
-    const seenInSync = new Set()
+    let balanceMigrationRecommended = false
 
     for (const pluggyAccount of supportedAccounts) {
       const extAccountId = String(pluggyAccount.id)
-      if (onlyAccountIds && !onlyAccountIds.has(extAccountId)) continue
-
-      const { account: localAccount, created } = await resolveOrCreateLocalAccount({
+      const resolved = await resolveOrCreateLocalAccount({
         supabase,
         userId: user.id,
         existingAccounts,
@@ -197,14 +276,34 @@ export default async function handler(req, res) {
         mappedAccountId: accountMapping[extAccountId],
         nowIso
       })
-      if (created) createdAccountsCount += 1
+      if (resolved.created) createdAccountsCount += 1
+      if (resolved.balanceMigrationRecommended) balanceMigrationRecommended = true
+      resolvedPairs.push({ pluggyAccount, localAccount: resolved.account, created: resolved.created })
+    }
 
-      const isCredit = String(pluggyAccount.type || '').toUpperCase() === 'CREDIT'
-      const [rawTransactions, billMonthMap] = await Promise.all([
-        getPluggyTransactions(extAccountId, { dateFrom, dateTo }),
-        isCredit ? getPluggyCreditCardBills(extAccountId) : Promise.resolve(new Map())
-      ])
+    // Busca transações e faturas de todas as contas em paralelo para acelerar o sync
+    const fetchedPerAccount = await Promise.all(
+      resolvedPairs.map(async (pair) => {
+        const extAccountId = String(pair.pluggyAccount.id)
+        const isCredit = String(pair.pluggyAccount.type || '').toUpperCase() === 'CREDIT'
+        const [rawTransactions, billMonthMap] = await Promise.all([
+          getPluggyTransactions(extAccountId, { dateFrom, dateTo }),
+          isCredit ? getPluggyCreditCardBills(extAccountId) : Promise.resolve(new Map())
+        ])
+        return { ...pair, extAccountId, isCredit, rawTransactions, billMonthMap }
+      })
+    )
 
+    const seenInSync = new Set()
+    const consumedManualIds = new Set()
+    let totalFetched = 0
+    let importedCount = 0
+    let skippedCount = 0
+    let probableDuplicateCount = 0
+    const accountDetails = []
+
+    for (const entry of fetchedPerAccount) {
+      const { pluggyAccount, localAccount, created, extAccountId, isCredit, rawTransactions, billMonthMap } = entry
       const rowsToInsert = []
       let accountSkipped = 0
 
@@ -226,6 +325,22 @@ export default async function handler(req, res) {
         })
         if (!mapped) continue
 
+        if (skipProbableDuplicates && manualPool.length > 0) {
+          const dupMatch = manualPool.find(
+            (m) =>
+              !consumedManualIds.has(m.id) &&
+              (!m.account_id || m.account_id === localAccount.id) &&
+              isProbableManualDuplicate(mapped, m)
+          )
+          if (dupMatch) {
+            // Consome 1-para-1 para não descartar duas compras reais idênticas no mesmo dia
+            consumedManualIds.add(dupMatch.id)
+            accountSkipped += 1
+            probableDuplicateCount += 1
+            continue
+          }
+        }
+
         seenInSync.add(extTxId)
         rowsToInsert.push(mapped)
       }
@@ -235,7 +350,6 @@ export default async function handler(req, res) {
         const chunk = rowsToInsert.slice(i, i + INSERT_BATCH_SIZE)
         const { error: insertErr } = await supabase.from('transactions').insert(chunk)
         if (insertErr) {
-          // Caso ocorra corrida simultânea com o índice único parcial, insere linha a linha ignorando 23505
           if (insertErr.code === '23505') {
             for (const row of chunk) {
               const { error: singleErr } = await supabase.from('transactions').insert(row)
@@ -262,6 +376,11 @@ export default async function handler(req, res) {
         name: localAccount.name,
         type: isCredit ? 'credit' : 'bank',
         balance: Number(pluggyAccount.balance) || 0,
+        creditLimit: Number(pluggyAccount.creditData?.creditLimit) || null,
+        availableCreditLimit:
+          pluggyAccount.creditData?.availableCreditLimit != null
+            ? Number(pluggyAccount.creditData.availableCreditLimit)
+            : null,
         created,
         fetched: rawTransactions.length,
         imported: accountImported,
@@ -269,18 +388,28 @@ export default async function handler(req, res) {
       })
     }
 
+    const investmentsTotal = Number(
+      investments.reduce((sum, inv) => sum + (Number(inv.balance) || 0), 0).toFixed(2)
+    )
+
     const summary = {
       importedCount,
       skippedCount,
+      probableDuplicateCount,
       totalFetched,
       createdAccountsCount,
       accountsCount: accountDetails.length,
+      investmentsCount: investments.length,
+      investmentsTotal,
+      investments: investments.slice(0, 20),
       dateFrom,
       dateTo,
       itemStatus,
+      isProxyMeuPluggy,
       executionStatus: item?.executionStatus || null,
       refreshRequested: triggerRefresh,
-      refreshSkippedReason: refreshInfo?.skipped ? refreshInfo.reason : null
+      refreshSkippedReason: refreshInfo?.skipped ? refreshInfo.reason : null,
+      balanceMigrationRecommended
     }
 
     const { data: savedConnection, error: updateConnErr } = await supabase
@@ -302,7 +431,8 @@ export default async function handler(req, res) {
     return sendJson(res, 200, {
       connection: savedConnection,
       summary,
-      accounts: accountDetails
+      accounts: accountDetails,
+      investments
     })
   } catch (err) {
     return handleApiError(res, err)

@@ -645,6 +645,11 @@ export function TransactionList({
                             {isCredit && (
                               <span className="tx-status-pill credit">Crédito</span>
                             )}
+                            {item.invoice_month && item.invoice_month !== item.date?.slice(0, 7) && (
+                              <span className="tx-badge" title={`Cobrado na fatura de ${formatMonthName(item.invoice_month)}`}>
+                                Fat. {item.invoice_month.slice(5)}/{item.invoice_month.slice(0, 4)}
+                              </span>
+                            )}
                           </span>
                           <span className="tx-meta">
                             <span>{getMeta ? getMeta(item.category).label : getCategoryLabel(item.category)}</span>
@@ -661,7 +666,16 @@ export function TransactionList({
                             )}
                             {neutral && (
                               <span className="tx-neutral">
-                                {item.category === 'Transferencia' ? 'Transferência entre contas' : 'Não altera o saldo'}
+                                {item.is_invoice_payment
+                                  ? 'Pagamento de fatura'
+                                  : item.category === 'Transferencia'
+                                  ? 'Transferência entre contas'
+                                  : 'Não altera o saldo'}
+                              </span>
+                            )}
+                            {item.external_source === 'pluggy' && (
+                              <span className="tx-neutral" title="Importado automaticamente via Open Finance (Pluggy)">
+                                Open Finance
                               </span>
                             )}
                             {!groupByDay && <span>{item.date.split('-').reverse().join('/')}</span>}

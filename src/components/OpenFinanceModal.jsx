@@ -3,12 +3,16 @@ import { PluggyConnect } from 'react-pluggy-connect'
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   KeyRound,
   Landmark,
   Link2,
   Loader2,
+  PiggyBank,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Unplug,
   X
@@ -84,23 +88,6 @@ function formatSyncTimestamp(iso) {
   }
 }
 
-function resolveConnectorLogoId(name = '') {
-  const n = String(name || '').toLowerCase()
-  if (n.includes('nu')) return 'nubank'
-  if (n.includes('ita')) return 'itau'
-  if (n.includes('bradesco')) return 'bradesco'
-  if (n.includes('inter')) return 'inter'
-  if (n.includes('brasil') || n === 'bb') return 'banco-do-brasil'
-  if (n.includes('santander')) return 'santander'
-  if (n.includes('caixa')) return 'caixa'
-  if (n.includes('c6')) return 'c6-bank'
-  if (n.includes('btg')) return 'btg-pactual'
-  if (n.includes('mercado')) return 'mercado-pago'
-  if (n.includes('picpay')) return 'picpay'
-  if (n.includes('xp')) return 'xp'
-  return ''
-}
-
 export function OpenFinanceConnect({
   updateItem = '',
   includeSandbox = false,
@@ -165,7 +152,7 @@ export function OpenFinanceConnect({
   )
 }
 
-export function OpenFinanceModal({ onClose, onSyncSuccess }) {
+export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
   const dialog = useAppDialog()
   const [loading, setLoading] = useState(true)
   const [configured, setConfigured] = useState(true)
@@ -173,11 +160,17 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
   const [connections, setConnections] = useState([])
   const [days, setDays] = useState(90)
   const [includeSandbox, setIncludeSandbox] = useState(false)
+  const [skipProbableDuplicates, setSkipProbableDuplicates] = useState(true)
 
   const [widgetOpen, setWidgetOpen] = useState(false)
   const [updatingItemId, setUpdatingItemId] = useState('')
   const [syncingItemId, setSyncingItemId] = useState('')
   const [deletingItemId, setDeletingItemId] = useState('')
+
+  const [mappingItemId, setMappingItemId] = useState('')
+  const [mappingLoading, setMappingLoading] = useState(false)
+  const [remoteAccountsByItem, setRemoteAccountsByItem] = useState({})
+  const [mappingDrafts, setMappingDrafts] = useState({})
 
   const [showManualInput, setShowManualInput] = useState(false)
   const [manualItemId, setManualItemId] = useState('')
@@ -215,7 +208,7 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
   }, [widgetOpen, syncingItemId, onClose])
 
   const syncItem = useCallback(
-    async (itemId, { triggerRefresh = false, connectorName = '' } = {}) => {
+    async (itemId, { triggerRefresh = false, connectorName = '', accountMapping } = {}) => {
       const cleanId = String(itemId || '').trim()
       if (!cleanId) return
 
@@ -223,12 +216,20 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
       setErrorMessage('')
       setLastResult(null)
       try {
+        const cleanedMapping = {}
+        const sourceMapping = accountMapping || mappingDrafts[cleanId] || {}
+        for (const [remoteId, localId] of Object.entries(sourceMapping)) {
+          if (localId) cleanedMapping[remoteId] = localId
+        }
+
         const data = await authorizedFetch('/api/pluggy/sync', {
           method: 'POST',
           body: JSON.stringify({
             itemId: cleanId,
             days,
             triggerRefresh,
+            skipProbableDuplicates,
+            accountMapping: Object.keys(cleanedMapping).length > 0 ? cleanedMapping : undefined,
             connectorName: connectorName || undefined
           })
         })
@@ -236,6 +237,7 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
         setLastResult(data)
         setManualItemId('')
         setShowManualInput(false)
+        setMappingItemId('')
         await loadConnections()
         window.dispatchEvent(new Event('finance-data-changed'))
         onSyncSuccess?.(data)
@@ -250,8 +252,32 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
         setSyncingItemId('')
       }
     },
-    [days, loadConnections, onSyncSuccess]
+    [days, skipProbableDuplicates, mappingDrafts, loadConnections, onSyncSuccess]
   )
+
+  const handleToggleMapping = async (itemId) => {
+    if (mappingItemId === itemId) {
+      setMappingItemId('')
+      return
+    }
+    setMappingItemId(itemId)
+    setErrorMessage('')
+    setMappingLoading(true)
+    try {
+      const data = await authorizedFetch(`/api/pluggy/accounts?itemId=${encodeURIComponent(itemId)}`)
+      const remoteList = Array.isArray(data.accounts) ? data.accounts : []
+      setRemoteAccountsByItem((prev) => ({ ...prev, [itemId]: remoteList }))
+      setMappingDrafts((prev) => ({
+        ...prev,
+        [itemId]: Object.fromEntries(remoteList.map((a) => [a.id, a.linkedLocalAccountId || '']))
+      }))
+    } catch (err) {
+      setMappingItemId('')
+      setErrorMessage(err.message || 'Não foi possível carregar as contas desta conexão.')
+    } finally {
+      setMappingLoading(false)
+    }
+  }
 
   const handleOpenWidget = (itemId = '') => {
     setErrorMessage('')
@@ -310,6 +336,7 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
         method: 'DELETE'
       })
       setConnections((prev) => prev.filter((c) => c.item_id !== conn.item_id))
+      if (mappingItemId === conn.item_id) setMappingItemId('')
     } catch (err) {
       setErrorMessage(err.message || 'Erro ao remover a conexão.')
     } finally {
@@ -336,7 +363,7 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
               </span>
               <div>
                 <h3 id="of-modal-title">Open Finance (Pluggy)</h3>
-                <p>Sincronize conta corrente e cartão de crédito automaticamente sem duplicar lançamentos.</p>
+                <p>Sincronize conta corrente, cartão de crédito e acompanhe investimentos sem duplicar lançamentos.</p>
               </div>
             </div>
             <button
@@ -361,7 +388,7 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
                   <a href="https://meu.pluggy.ai" target="_blank" rel="noreferrer">
                     meu.pluggy.ai
                   </a>
-                  , ative o conector <strong>MeuPluggy</strong> no dashboard da Pluggy e selecione{' '}
+                  , ative o conector <strong>MeuPluggy</strong> em <em>Customization → Connectors</em> no dashboard e selecione{' '}
                   <strong>MeuPluggy</strong> ao clicar em <em>Conectar conta</em> abaixo.
                 </p>
               </div>
@@ -374,7 +401,7 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
                   <strong>Credenciais da Pluggy não configuradas</strong>
                   <p>
                     Adicione <code>PLUGGY_CLIENT_ID</code> e <code>PLUGGY_CLIENT_SECRET</code> no arquivo{' '}
-                    <code>.env</code> (local, sem prefixo <code>VITE_</code>) ou nas Environment Variables da Vercel e reinicie o servidor.
+                    <code>.env</code> (local, sem prefixo <code>VITE_</code>) ou nas Environment Variables da Vercel e faça redeploy.
                   </p>
                 </div>
               </div>
@@ -386,7 +413,8 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
                 <div>
                   <strong>Migration pendente no Supabase</strong>
                   <p>
-                    Execute o script <code>supabase/migrations/015_pluggy_open_finance.sql</code> no SQL Editor do seu projeto Supabase e clique em recarregar.
+                    Execute os scripts <code>015_pluggy_open_finance.sql</code> e{' '}
+                    <code>016_pluggy_balances_and_improvements.sql</code> no SQL Editor do Supabase e clique em recarregar.
                   </p>
                 </div>
               </div>
@@ -399,6 +427,18 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
               </div>
             )}
 
+            {lastResult?.summary?.balanceMigrationRecommended && (
+              <div className="of-banner of-banner-warn" role="status">
+                <AlertCircle size={18} />
+                <div>
+                  <strong>Dica: ative o saldo real e o limite disponível do banco</strong>
+                  <p>
+                    Execute <code>supabase/migrations/016_pluggy_balances_and_improvements.sql</code> no SQL Editor do Supabase para salvar o saldo real da conta e o limite disponível do cartão a cada sincronização.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {lastResult && (
               <div className="of-banner of-banner-success" role="status">
                 <CheckCircle2 size={18} />
@@ -407,10 +447,15 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
                     Sincronização concluída: {lastResult.summary?.importedCount || 0} novo(s) lançamento(s)
                   </strong>
                   <p>
-                    {lastResult.summary?.skippedCount || 0} já existente(s) ignorado(s) • período de{' '}
-                    {lastResult.summary?.dateFrom} até {lastResult.summary?.dateTo}.
+                    {lastResult.summary?.skippedCount || 0} ignorado(s)
+                    {lastResult.summary?.probableDuplicateCount > 0
+                      ? ` (${lastResult.summary.probableDuplicateCount} parecido(s) com manuais/CSV)`
+                      : ''}{' '}
+                    • período de {lastResult.summary?.dateFrom} até {lastResult.summary?.dateTo}.
                     {lastResult.summary?.itemStatus === 'UPDATING' &&
                       ' O banco ainda está atualizando os dados — sincronize novamente em alguns instantes.'}
+                    {lastResult.summary?.isProxyMeuPluggy &&
+                      ' No Meu Pluggy, o banco atualiza automaticamente a cada 24h.'}
                   </p>
                   {lastResult.accounts?.length > 0 && (
                     <ul className="of-result-accounts">
@@ -420,11 +465,23 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
                             {acc.name} {acc.created ? '(nova)' : ''}
                           </span>
                           <span>
-                            +{acc.imported} • saldo {formatMoney(acc.balance)}
+                            +{acc.imported} •{' '}
+                            {acc.type === 'credit' && acc.availableCreditLimit != null
+                              ? `disp. ${formatMoney(acc.availableCreditLimit)}`
+                              : `saldo ${formatMoney(acc.balance)}`}
                           </span>
                         </li>
                       ))}
                     </ul>
+                  )}
+                  {lastResult.summary?.investmentsCount > 0 && (
+                    <p className="of-result-investments">
+                      <PiggyBank size={14} />
+                      <span>
+                        Investimentos / Caixinhas detectados ({lastResult.summary.investmentsCount}):{' '}
+                        <strong>{formatMoney(lastResult.summary.investmentsTotal)}</strong>
+                      </span>
+                    </p>
                   )}
                 </div>
               </div>
@@ -470,15 +527,26 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
               </div>
             </div>
 
-            <label className="of-sandbox-toggle">
-              <input
-                type="checkbox"
-                checked={includeSandbox}
-                onChange={(e) => setIncludeSandbox(e.target.checked)}
-                disabled={isBusy}
-              />
-              <span>Incluir conectores Sandbox da Pluggy (para testes)</span>
-            </label>
+            <div className="of-toggles-group">
+              <label className="of-sandbox-toggle">
+                <input
+                  type="checkbox"
+                  checked={skipProbableDuplicates}
+                  onChange={(e) => setSkipProbableDuplicates(e.target.checked)}
+                  disabled={isBusy}
+                />
+                <span>Ignorar lançamentos manuais/CSV já cadastrados (mesma data, valor e descrição)</span>
+              </label>
+              <label className="of-sandbox-toggle">
+                <input
+                  type="checkbox"
+                  checked={includeSandbox}
+                  onChange={(e) => setIncludeSandbox(e.target.checked)}
+                  disabled={isBusy}
+                />
+                <span>Incluir conectores Sandbox da Pluggy (para testes)</span>
+              </label>
+            </div>
 
             {showManualInput && (
               <form className="of-manual-form" onSubmit={handleManualSubmit}>
@@ -538,62 +606,173 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
                     }
                     const isSyncing = syncingItemId === conn.item_id
                     const isDeleting = deletingItemId === conn.item_id
+                    const isMappingOpen = mappingItemId === conn.item_id
+                    const remoteAccounts = remoteAccountsByItem[conn.item_id] || []
+                    const itemDraft = mappingDrafts[conn.item_id] || {}
+                    const savedInvestments = conn.last_sync_summary?.investments || []
 
                     return (
                       <article key={conn.id || conn.item_id} className="of-connection-card">
-                        <div className="of-connection-info">
-                          <BankLogoBadge
-                            logoId={resolveConnectorLogoId(conn.connector_name)}
-                            name={conn.connector_name}
-                            size={40}
-                          />
-                          <div className="of-connection-meta">
-                            <div className="of-connection-title-row">
-                              <strong>{conn.connector_name}</strong>
-                              <span className={`of-status-pill tone-${statusInfo.tone}`}>
-                                {statusInfo.label}
-                              </span>
+                        <div className="of-connection-row">
+                          <div className="of-connection-info">
+                            <BankLogoBadge
+                              accountName={conn.connector_name}
+                              size={40}
+                            />
+                            <div className="of-connection-meta">
+                              <div className="of-connection-title-row">
+                                <strong>{conn.connector_name}</strong>
+                                <span className={`of-status-pill tone-${statusInfo.tone}`}>
+                                  {statusInfo.label}
+                                </span>
+                              </div>
+                              <small>Última sync: {formatSyncTimestamp(conn.last_synced_at)}</small>
+                              {conn.last_sync_summary && (
+                                <small className="of-sync-stats">
+                                  {conn.last_sync_summary.accountsCount || 0} conta(s) • +
+                                  {conn.last_sync_summary.importedCount || 0} importada(s) na última execução
+                                  {conn.last_sync_summary.isProxyMeuPluggy ? ' • auto 24h via Meu Pluggy' : ''}
+                                </small>
+                              )}
                             </div>
-                            <small>Última sync: {formatSyncTimestamp(conn.last_synced_at)}</small>
-                            {conn.last_sync_summary && (
-                              <small className="of-sync-stats">
-                                {conn.last_sync_summary.accountsCount || 0} conta(s) • +
-                                {conn.last_sync_summary.importedCount || 0} importada(s) na última execução
-                              </small>
-                            )}
+                          </div>
+
+                          <div className="of-connection-actions">
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => syncItem(conn.item_id, { triggerRefresh: true, connectorName: conn.connector_name })}
+                              disabled={isBusy || !canConnect}
+                            >
+                              <RefreshCw size={14} className={isSyncing ? 'of-spin' : ''} />
+                              <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleToggleMapping(conn.item_id)}
+                              disabled={isBusy || !canConnect}
+                              title="Escolher para qual conta ou cartão do Saldo Claro os lançamentos vão"
+                            >
+                              <SlidersHorizontal size={13} />
+                              <span>Contas</span>
+                              {isMappingOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleOpenWidget(conn.item_id)}
+                              disabled={isBusy || !canConnect}
+                              title="Renovar consentimento ou atualizar credenciais no widget"
+                            >
+                              Reconectar
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm of-danger-btn"
+                              onClick={() => handleDisconnect(conn)}
+                              disabled={isBusy}
+                              title="Desvincular conexão (mantém transações já importadas)"
+                              aria-label={`Desvincular ${conn.connector_name}`}
+                            >
+                              {isDeleting ? <Loader2 size={14} className="of-spin" /> : <Trash2 size={14} />}
+                            </button>
                           </div>
                         </div>
 
-                        <div className="of-connection-actions">
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => syncItem(conn.item_id, { triggerRefresh: true, connectorName: conn.connector_name })}
-                            disabled={isBusy || !canConnect}
-                          >
-                            <RefreshCw size={14} className={isSyncing ? 'of-spin' : ''} />
-                            <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={() => handleOpenWidget(conn.item_id)}
-                            disabled={isBusy || !canConnect}
-                            title="Renovar consentimento ou atualizar credenciais no widget"
-                          >
-                            Reconectar
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm of-danger-btn"
-                            onClick={() => handleDisconnect(conn)}
-                            disabled={isBusy}
-                            title="Desvincular conexão (mantém transações já importadas)"
-                            aria-label={`Desvincular ${conn.connector_name}`}
-                          >
-                            {isDeleting ? <Loader2 size={14} className="of-spin" /> : <Trash2 size={14} />}
-                          </button>
-                        </div>
+                        {savedInvestments.length > 0 && (
+                          <div className="of-investments-box">
+                            <div className="of-investments-head">
+                              <span>
+                                <PiggyBank size={13} /> Investimentos / Caixinhas ({conn.last_sync_summary.investmentsCount})
+                              </span>
+                              <strong>{formatMoney(conn.last_sync_summary.investmentsTotal)}</strong>
+                            </div>
+                            <ul className="of-investments-list">
+                              {savedInvestments.slice(0, 5).map((inv) => (
+                                <li key={inv.id || inv.name}>
+                                  <span>{inv.name}</span>
+                                  <span>{formatMoney(inv.balance)}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {isMappingOpen && (
+                          <div className="of-mapping-panel">
+                            {mappingLoading ? (
+                              <div className="of-mapping-loading">
+                                <Loader2 size={15} className="of-spin" />
+                                <span>Carregando contas da Pluggy...</span>
+                              </div>
+                            ) : remoteAccounts.length === 0 ? (
+                              <small>Nenhuma conta bancária ou cartão retornado para esta conexão.</small>
+                            ) : (
+                              <>
+                                <small className="of-mapping-hint">
+                                  Escolha uma conta/cartão já cadastrado para evitar duplicar, ou deixe em &ldquo;Criar automaticamente&rdquo;.
+                                </small>
+                                <div className="of-mapping-list">
+                                  {remoteAccounts.map((remote) => {
+                                    const compatibleAccounts = accounts.filter((a) =>
+                                      remote.type === 'credit'
+                                        ? a.kind === 'card' && a.card_type !== 'debit'
+                                        : a.kind !== 'card' || a.card_type === 'debit'
+                                    )
+                                    return (
+                                      <label key={remote.id} className="of-mapping-row">
+                                        <span className="of-mapping-source">
+                                          <strong>{remote.name}</strong>
+                                          <small>
+                                            {remote.type === 'credit' ? 'Cartão de crédito' : 'Conta bancária'} •{' '}
+                                            {formatMoney(remote.balance)}
+                                          </small>
+                                        </span>
+                                        <select
+                                          value={itemDraft[remote.id] || ''}
+                                          onChange={(e) =>
+                                            setMappingDrafts((prev) => ({
+                                              ...prev,
+                                              [conn.item_id]: {
+                                                ...(prev[conn.item_id] || {}),
+                                                [remote.id]: e.target.value
+                                              }
+                                            }))
+                                          }
+                                          disabled={isBusy}
+                                        >
+                                          <option value="">Criar automaticamente</option>
+                                          {compatibleAccounts.map((local) => (
+                                            <option key={local.id} value={local.id}>
+                                              {local.name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                    )
+                                  })}
+                                </div>
+                                <div className="of-mapping-footer">
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-xs"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      syncItem(conn.item_id, {
+                                        triggerRefresh: false,
+                                        connectorName: conn.connector_name,
+                                        accountMapping: itemDraft
+                                      })
+                                    }
+                                  >
+                                    Salvar vínculo e sincronizar
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </article>
                     )
                   })}
@@ -603,7 +782,7 @@ export function OpenFinanceModal({ onClose, onSyncSuccess }) {
 
             <p className="of-footnote">
               Pagamentos de fatura são marcados como transferência neutra para evitar dupla contagem com as compras do cartão.
-              As chaves secretas da Pluggy ficam apenas no servidor e nunca são enviadas ao navegador.
+              Se você editar a categoria de um lançamento sincronizado, novas sincronizações preservam sua alteração.
             </p>
           </div>
         </div>

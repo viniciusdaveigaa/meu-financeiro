@@ -25,18 +25,31 @@ export function isValidItemId(value) {
   return typeof value === 'string' && ITEM_ID_REGEX.test(value.trim())
 }
 
+export function isMeuPluggyConnector(name = '') {
+  return String(name || '').replace(/\s+/g, '').toLowerCase().includes('meupluggy')
+}
+
 export function isSchemaMissingError(error) {
   if (!error) return false
   const code = String(error.code || '')
   const msg = String(error.message || '').toLowerCase()
   return (
     code === '42P01' ||
-    code === '42703' ||
-    code === 'PGRST204' ||
     code === 'PGRST205' ||
-    msg.includes('pluggy_connections') && msg.includes('does not exist') ||
+    (msg.includes('pluggy_connections') && msg.includes('does not exist')) ||
     msg.includes('could not find the table') ||
-    msg.includes('external_source') && (msg.includes('does not exist') || msg.includes('schema cache'))
+    (msg.includes('external_source') && (msg.includes('does not exist') || msg.includes('schema cache'))) ||
+    (msg.includes('external_id') && (msg.includes('does not exist') || msg.includes('schema cache')))
+  )
+}
+
+export function isBalanceColumnMissingError(error) {
+  if (!error) return false
+  const code = String(error.code || '')
+  const msg = String(error.message || '').toLowerCase()
+  return (
+    (code === '42703' || code === 'PGRST204') &&
+    (msg.includes('external_balance') || msg.includes('external_available_limit'))
   )
 }
 
@@ -250,15 +263,40 @@ export async function triggerPluggyItemRefresh(itemId) {
       body: {}
     })
   } catch (err) {
-    // Alguns conectores Open Finance ou limites de frequência recusam refresh manual imediato;
-    // seguimos com os últimos dados já disponíveis na Pluggy.
-    return { skipped: true, reason: err?.message || 'Atualização em fila ou indisponível no momento.' }
+    // Proxy items do Meu Pluggy ou limites de frequência recusam refresh manual imediato;
+    // seguimos com os últimos dados já sincronizados na Pluggy.
+    return { skipped: true, reason: err?.message || 'Atualização gerenciada automaticamente pelo Meu Pluggy.' }
   }
 }
 
 export async function getPluggyAccounts(itemId) {
-  const data = await pluggyAuthedFetch(`/accounts?itemId=${encodeURIComponent(itemId)}`)
-  return Array.isArray(data?.results) ? data.results : []
+  const query = `?itemId=${encodeURIComponent(itemId)}`
+  try {
+    const data = await pluggyAuthedFetch(`/accounts${query}`)
+    return Array.isArray(data?.results) ? data.results : []
+  } catch (err) {
+    if (err instanceof HttpError && err.details?.upstreamStatus === 404) {
+      const data = await pluggyAuthedFetch(`/v2/accounts${query}`)
+      return Array.isArray(data?.results) ? data.results : []
+    }
+    throw err
+  }
+}
+
+export async function getPluggyInvestments(itemId) {
+  const query = `?itemId=${encodeURIComponent(itemId)}`
+  try {
+    const data = await pluggyAuthedFetch(`/investments${query}`)
+    const list = Array.isArray(data?.results) ? data.results : []
+    return list.map((inv) => ({
+      id: String(inv.id || ''),
+      name: String(inv.name || inv.code || 'Investimento').trim(),
+      type: String(inv.type || inv.subtype || '').trim(),
+      balance: Number(inv.balance ?? inv.amount ?? 0) || 0
+    }))
+  } catch {
+    return []
+  }
 }
 
 export async function getPluggyCreditCardBills(accountId) {
@@ -337,35 +375,142 @@ export async function getPluggyTransactions(accountId, { dateFrom, dateTo }) {
   return results
 }
 
-function mapPluggyCategoryFallback(pluggyCategory = '') {
-  const c = String(pluggyCategory || '')
+function normalizeText(value = '') {
+  return String(value || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function extractMerchantName(merchant) {
+  if (!merchant) return ''
+  if (typeof merchant === 'string') return merchant.trim()
+  return String(merchant.name || merchant.businessName || '').trim()
+}
+
+function enrichRawDescription(tx, type) {
+  const baseDesc = String(tx.description || tx.descriptionRaw || '').replace(/\s+/g, ' ').trim()
+  const baseNorm = normalizeText(baseDesc)
+  const merchantName = extractMerchantName(tx.merchant)
+  const counterparty = String(
+    (type === 'income' ? tx.paymentData?.payer?.name : tx.paymentData?.receiver?.name) || ''
+  ).trim()
+
+  const isGenericDesc =
+    !baseNorm ||
+    baseNorm === 'pix' ||
+    baseNorm === 'pix enviado' ||
+    baseNorm === 'pix recebido' ||
+    baseNorm === 'transferencia enviada' ||
+    baseNorm === 'transferencia recebida' ||
+    baseNorm === 'transferencia enviada pelo pix' ||
+    baseNorm === 'transferencia recebida pelo pix' ||
+    baseNorm === 'compra no debito' ||
+    baseNorm === 'compra no cartao' ||
+    baseNorm === 'pagamento' ||
+    baseNorm === 'pagamento de boleto'
+
+  if (counterparty && !baseNorm.includes(normalizeText(counterparty))) {
+    if (isGenericDesc) {
+      return baseDesc ? `${baseDesc} - ${counterparty}` : counterparty
+    }
+  }
+
+  if (merchantName && !baseNorm.includes(normalizeText(merchantName))) {
+    if (isGenericDesc) {
+      return baseDesc ? `${baseDesc} - ${merchantName}` : merchantName
+    }
+  }
+
+  return baseDesc || merchantName || counterparty || 'Lançamento Open Finance'
+}
+
+function mapPluggyCategoryFallback(pluggyCategory = '') {
+  const c = normalizeText(pluggyCategory)
 
   if (!c) return 'Outros'
-  if (c.includes('food') || c.includes('eating') || c.includes('grocer') || c.includes('supermarket') || c.includes('restaurant') || c.includes('aliment') || c.includes('mercado')) {
+  if (
+    c.includes('food') ||
+    c.includes('eating') ||
+    c.includes('grocer') ||
+    c.includes('supermarket') ||
+    c.includes('restaurant') ||
+    c.includes('aliment') ||
+    c.includes('mercado')
+  ) {
     return 'Alimentacao'
   }
-  if (c.includes('transport') || c.includes('taxi') || c.includes('ride') || c.includes('automotive') || c.includes('fuel') || c.includes('parking') || c.includes('gas station')) {
+  if (
+    c.includes('transport') ||
+    c.includes('taxi') ||
+    c.includes('ride') ||
+    c.includes('automotive') ||
+    c.includes('fuel') ||
+    c.includes('parking') ||
+    c.includes('gas station')
+  ) {
     return 'Transporte'
   }
-  if (c.includes('health') || c.includes('pharmac') || c.includes('hospital') || c.includes('doctor') || c.includes('saude') || c.includes('farmacia')) {
+  if (
+    c.includes('health') ||
+    c.includes('pharmac') ||
+    c.includes('hospital') ||
+    c.includes('doctor') ||
+    c.includes('saude') ||
+    c.includes('farmacia')
+  ) {
     return 'Saude'
   }
-  if (c.includes('housing') || c.includes('rent') || c.includes('utilit') || c.includes('electric') || c.includes('water') || c.includes('moradia') || c.includes('aluguel')) {
+  if (
+    c.includes('housing') ||
+    c.includes('rent') ||
+    c.includes('utilit') ||
+    c.includes('electric') ||
+    c.includes('water') ||
+    c.includes('moradia') ||
+    c.includes('aluguel')
+  ) {
     return 'Moradia'
   }
-  if (c.includes('subscription') || c.includes('stream') || c.includes('digital') || c.includes('telecom') || c.includes('internet') || c.includes('assinatura')) {
+  if (
+    c.includes('subscription') ||
+    c.includes('stream') ||
+    c.includes('digital') ||
+    c.includes('telecom') ||
+    c.includes('internet') ||
+    c.includes('assinatura')
+  ) {
     return 'Assinaturas'
   }
-  if (c.includes('education') || c.includes('school') || c.includes('university') || c.includes('book') || c.includes('educacao')) {
+  if (
+    c.includes('education') ||
+    c.includes('school') ||
+    c.includes('university') ||
+    c.includes('book') ||
+    c.includes('educacao')
+  ) {
     return 'Educacao'
   }
-  if (c.includes('entertainment') || c.includes('leisure') || c.includes('travel') || c.includes('hotel') || c.includes('cinema') || c.includes('lazer') || c.includes('viagem')) {
+  if (
+    c.includes('entertainment') ||
+    c.includes('leisure') ||
+    c.includes('travel') ||
+    c.includes('hotel') ||
+    c.includes('cinema') ||
+    c.includes('lazer') ||
+    c.includes('viagem')
+  ) {
     return 'Lazer'
   }
-  if (c.includes('salary') || c.includes('income') || c.includes('payroll') || c.includes('dividend') || c.includes('salario')) {
+  if (
+    c.includes('salary') ||
+    c.includes('income') ||
+    c.includes('payroll') ||
+    c.includes('dividend') ||
+    c.includes('salario')
+  ) {
     return 'Salario'
   }
   if (c.includes('transfer') || c.includes('credit card payment') || c.includes('same person')) {
@@ -378,10 +523,7 @@ function mapPluggyCategoryFallback(pluggyCategory = '') {
 }
 
 function isInvoicePaymentDescription(rawText = '', isCreditAccount = false) {
-  const norm = String(rawText || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
+  const norm = normalizeText(rawText)
 
   if (isCreditAccount) {
     return (
@@ -423,18 +565,36 @@ function extractDayFromIso(isoStr) {
 }
 
 function detectBankPaymentMethod(tx, rawDesc) {
-  const op = String(tx.operationType || '').toUpperCase()
-  const norm = String(rawDesc || '').toLowerCase()
+  const op = String(tx.paymentData?.paymentMethod || tx.operationType || '').toUpperCase()
+  const norm = normalizeText(rawDesc)
   if (op.includes('PIX') || norm.includes('pix')) return 'pix'
   if (op.includes('TED') || op.includes('DOC') || op.includes('TRANSFER')) return 'transfer'
   if (op.includes('DEBIT') || op.includes('COMPRA') || op.includes('CARTAO')) return 'debit'
   return 'other'
 }
 
+export function isProbableManualDuplicate(candidate, existingManualRow) {
+  if (!candidate || !existingManualRow) return false
+  if (existingManualRow.date !== candidate.date) return false
+  if (existingManualRow.type !== candidate.type) return false
+  if (Math.abs(Number(existingManualRow.amount) - Number(candidate.amount)) > 0.005) return false
+
+  const a = normalizeText(candidate.description)
+  const b = normalizeText(existingManualRow.description)
+  if (!a || !b) return false
+  return a === b || a.includes(b) || b.includes(a)
+}
+
+function toFiniteMoneyOrNull(value) {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? Number(num.toFixed(2)) : null
+}
+
 export function buildLocalAccountDraft({ pluggyAccount, connectorName, userId, nowIso }) {
   const isCredit = String(pluggyAccount.type || '').toUpperCase() === 'CREDIT'
   const rawBank = (pluggyAccount.marketingName || pluggyAccount.name || '').trim()
-  const prefix = connectorName && connectorName.toLowerCase() !== 'meupluggy' ? connectorName.trim() : ''
+  const prefix = connectorName && !isMeuPluggyConnector(connectorName) ? connectorName.trim() : ''
 
   let displayName = rawBank || (isCredit ? 'Cartão Open Finance' : 'Conta Open Finance')
   if (prefix && !displayName.toLowerCase().includes(prefix.toLowerCase())) {
@@ -445,7 +605,9 @@ export function buildLocalAccountDraft({ pluggyAccount, connectorName, userId, n
   }
 
   const creditData = pluggyAccount.creditData || {}
-  const creditLimit = Number(creditData.creditLimit)
+  const creditLimit = toFiniteMoneyOrNull(creditData.creditLimit)
+  const availableCreditLimit = toFiniteMoneyOrNull(creditData.availableCreditLimit)
+  const externalBalance = toFiniteMoneyOrNull(pluggyAccount.balance)
   const closingDay = extractDayFromIso(creditData.balanceCloseDate)
   const dueDay = extractDayFromIso(creditData.balanceDueDate)
 
@@ -454,11 +616,13 @@ export function buildLocalAccountDraft({ pluggyAccount, connectorName, userId, n
     name: displayName,
     kind: isCredit ? 'card' : 'account',
     card_type: isCredit ? 'credit' : null,
-    credit_limit: isCredit && creditLimit > 0 ? Number(creditLimit.toFixed(2)) : null,
+    credit_limit: isCredit && creditLimit && creditLimit > 0 ? creditLimit : null,
     closing_day: isCredit ? closingDay : null,
     due_day: isCredit ? dueDay : null,
     external_source: 'pluggy',
     external_id: String(pluggyAccount.id),
+    external_balance: externalBalance,
+    external_available_limit: isCredit && availableCreditLimit !== null ? Math.max(0, availableCreditLimit) : null,
     last_synced_at: nowIso
   }
 }
@@ -485,20 +649,26 @@ export function mapPluggyTransaction({ tx, localAccount, pluggyAccount, userId, 
     type = isCreditAccount ? (rawAmount >= 0 ? 'expense' : 'income') : (rawAmount < 0 ? 'expense' : 'income')
   }
 
-  const rawDesc = String(tx.description || tx.descriptionRaw || 'Lançamento Open Finance').trim()
-  const cleanedDescription = cleanTransactionDescription(rawDesc)
+  const enrichedDesc = enrichRawDescription(tx, type)
+  const cleanedDescription = cleanTransactionDescription(enrichedDesc)
+  const merchantName = extractMerchantName(tx.merchant)
 
   const isInvoicePayment =
     ((isCreditAccount && type === 'income') || (!isCreditAccount && type === 'expense')) &&
-    isInvoicePaymentDescription(`${rawDesc} ${tx.category || ''}`, isCreditAccount)
+    isInvoicePaymentDescription(`${enrichedDesc} ${tx.descriptionRaw || ''} ${tx.category || ''}`, isCreditAccount)
 
   let category = 'Outros'
   if (isInvoicePayment) {
     category = 'Transferencia'
   } else {
-    const rawGuessed = guessCategory(cleanedDescription)
+    const rawGuessed = guessCategory(`${cleanedDescription} ${merchantName}`)
     const guessed = type === 'expense' && rawGuessed === 'Salario' ? 'Outros' : rawGuessed
-    category = guessed !== 'Outros' ? guessed : mapPluggyCategoryFallback(tx.category)
+    if (guessed !== 'Outros') {
+      category = guessed
+    } else {
+      const pluggyCat = mapPluggyCategoryFallback(tx.category)
+      category = type === 'expense' && pluggyCat === 'Salario' ? 'Outros' : pluggyCat
+    }
   }
 
   let paymentMethod
@@ -518,7 +688,7 @@ export function mapPluggyTransaction({ tx, localAccount, pluggyAccount, userId, 
       billMonthMap
     )
   } else {
-    paymentMethod = detectBankPaymentMethod(tx, rawDesc)
+    paymentMethod = detectBankPaymentMethod(tx, `${enrichedDesc} ${tx.descriptionRaw || ''}`)
     if (paymentMethod === 'transfer' && category === 'Transferencia') {
       affectsBalance = false
     }

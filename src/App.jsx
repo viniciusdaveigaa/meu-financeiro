@@ -39,6 +39,7 @@ import { syncUserTheme, getSavedTheme } from './utils/theme'
 import {
   getMonthKey,
   getMonthRange,
+  getEffectiveMonth,
   changeMonth,
   dateInMonth,
   greeting,
@@ -333,32 +334,43 @@ function MainDashboard({ session, onSignOut }) {
 
   const loadSeqRef = useRef(0)
 
+  const fetchTransactionsRange = async (fromDate, toDate) => {
+    const PAGE_SIZE = 1000
+    const allRows = []
+    let from = 0
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('transactions')
+        .select('*')
+        .gte('date', fromDate)
+        .lte('date', toDate)
+        .order('date', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1)
+
+      if (error) return { data: null, error }
+      if (!data || data.length === 0) break
+      allRows.push(...data)
+      if (data.length < PAGE_SIZE) break
+      from += PAGE_SIZE
+    }
+
+    return { data: allRows, error: null }
+  }
+
   const loadData = async (refreshConfig = false) => {
     const seq = ++loadSeqRef.current
     setLoading(true)
     setLoadError('')
     const range = getMonthRange(month)
-    // Busca os últimos 12 meses trazendo as colunas completas para histórico, saldos e faturas
-    const twelveMonthsAgo = `${changeMonth(month, -11)}-01`
+    const oldestWindowMonth = changeMonth(month, -11)
+    // Margem de 1 mês nas pontas para capturar compras de cartão cuja fatura (invoice_month) cai na janela
+    const fetchFrom = `${changeMonth(oldestWindowMonth, -1)}-01`
+    const fetchTo = getMonthRange(changeMonth(month, 1)).to
 
     try {
-      const [
-        monthlyRes,
-        historicRes,
-        budgetRes
-      ] = await Promise.all([
-        supabase
-          .from('transactions')
-          .select('*')
-          .gte('date', range.from)
-          .lte('date', range.to)
-          .order('date', { ascending: false }),
-        supabase
-          .from('transactions')
-          .select('*')
-          .gte('date', twelveMonthsAgo)
-          .lte('date', range.to)
-          .order('date', { ascending: true }),
+      const [historicRes, budgetRes] = await Promise.all([
+        fetchTransactionsRange(fetchFrom, fetchTo),
         supabase
           .from('budgets')
           .select('*')
@@ -367,14 +379,27 @@ function MainDashboard({ session, onSignOut }) {
 
       if (seq !== loadSeqRef.current) return
 
-      if (monthlyRes.error || historicRes.error) {
+      if (historicRes.error) {
         setLoadError('Não foi possível carregar as informações do mês. Tente novamente.')
       }
 
-      if (!monthlyRes.error) setEntries(monthlyRes.data || [])
       if (!historicRes.error) {
+        const fetched = historicRes.data || []
+        const monthlyEntries = fetched
+          .filter((item) => getEffectiveMonth(item) === month)
+          .sort(
+            (a, b) =>
+              b.date.localeCompare(a.date) ||
+              (b.created_at || '').localeCompare(a.created_at || '')
+          )
+        const windowEntries = fetched.filter((item) => {
+          const eff = getEffectiveMonth(item)
+          return eff >= oldestWindowMonth && eff <= month
+        })
+
+        setEntries(monthlyEntries)
         setAllEntries([
-          ...(historicRes.data || []),
+          ...windowEntries,
           { date: range.to, type: 'marker', amount: 0 }
         ])
       }
@@ -448,7 +473,7 @@ function MainDashboard({ session, onSignOut }) {
 
   const previousKey = changeMonth(month, -1)
   const previousEntries = useMemo(() => {
-    return allEntries.filter((item) => item.date?.startsWith(previousKey))
+    return allEntries.filter((item) => item.type !== 'marker' && getEffectiveMonth(item) === previousKey)
   }, [allEntries, previousKey])
   const previousIncomes = useMemo(() => calculateTotal(previousEntries, 'income'), [previousEntries])
   const previousExpenses = useMemo(() => calculateTotal(previousEntries, 'expense'), [previousEntries])
@@ -596,11 +621,14 @@ function MainDashboard({ session, onSignOut }) {
 
     let result
 
-    // 1. Existing transaction being changed to installments
+    // 1. Existing manual transaction being changed to installments
+    // Nunca gera novas parcelas ao editar lançamentos sincronizados via Open Finance ou já parcelados
     if (
       draft.id &&
       draft.installment &&
       !draft.installment_group_id &&
+      draft.external_source !== 'pluggy' &&
+      !(Number(draft.installment_number) > 0 && Number(draft.installment_total) > 1) &&
       Number(draft.installments) > 1
     ) {
       const startMonth = draft.start_month || draft.date.slice(0, 7)
@@ -634,7 +662,12 @@ function MainDashboard({ session, onSignOut }) {
     }
     // 2. Existing edit (single or all installments in group)
     else if (draft.id) {
-      if (isCreditPurchase && payload.invoice_month && payload.invoice_month !== payload.date.slice(0, 7)) {
+      if (
+        draft.external_source !== 'pluggy' &&
+        isCreditPurchase &&
+        payload.invoice_month &&
+        payload.invoice_month !== payload.date.slice(0, 7)
+      ) {
         payload.date = dateInMonth(payload.invoice_month, Number(draft.date.slice(-2)))
       }
       result = await safeUpdate('transactions', payload, 'id', draft.id)
@@ -923,20 +956,23 @@ function MainDashboard({ session, onSignOut }) {
     setActiveTab('transactions')
   }
 
-  // Excluir todos os lançamentos do mês
+  // Excluir todos os lançamentos exibidos no mês atual (respeitando invoice_month)
   const removeAllMonthTransactions = async () => {
     if (!session?.user?.id || !entries.length) return
-    const range = getMonthRange(month)
+    const ids = entries.map((e) => e.id).filter(Boolean)
+    if (!ids.length) return
     try {
-      const { error } = await supabase
-        .from('transactions')
-        .delete()
-        .gte('date', range.from)
-        .lte('date', range.to)
+      const CHUNK_SIZE = 200
+      for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+        const { error } = await supabase
+          .from('transactions')
+          .delete()
+          .in('id', ids.slice(i, i + CHUNK_SIZE))
 
-      if (error) {
-        await dialog.alert(error.message, { title: 'Erro ao excluir lançamentos' })
-        return
+        if (error) {
+          await dialog.alert(error.message, { title: 'Erro ao excluir lançamentos' })
+          return
+        }
       }
 
       setModal(null)
@@ -1145,7 +1181,7 @@ function MainDashboard({ session, onSignOut }) {
                     onRemove={removeTransaction}
                     onRemoveAllMonth={removeAllMonthTransactions}
                     onAddNew={() => setModal({})}
-                    onDuplicate={(dup) => setModal(dup)}
+                    onDuplicate={(dup) => setModal({ ...dup, _isDuplicate: true })}
                     onTogglePaid={handleTogglePaid}
                     paidMap={paidMap}
                     compact={true}
@@ -1169,7 +1205,7 @@ function MainDashboard({ session, onSignOut }) {
                   onRemoveAllMonth={removeAllMonthTransactions}
                   onAddNew={() => setModal({})}
                   onOpenFinance={() => setOpenFinanceModalOpen(true)}
-                  onDuplicate={(dup) => setModal(dup)}
+                  onDuplicate={(dup) => setModal({ ...dup, _isDuplicate: true })}
                   onTogglePaid={handleTogglePaid}
                   onBulkDelete={handleBulkDelete}
                   onBulkTogglePaid={handleBulkTogglePaid}
@@ -1309,6 +1345,7 @@ function MainDashboard({ session, onSignOut }) {
       {/* Open Finance (Pluggy) Modal */}
       {openFinanceModalOpen && (
         <OpenFinanceModal
+          accounts={accounts}
           onClose={() => setOpenFinanceModalOpen(false)}
         />
       )}

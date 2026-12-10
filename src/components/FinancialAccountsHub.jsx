@@ -19,6 +19,8 @@ import {
 } from 'lucide-react'
 import {
   formatMonthName,
+  getEffectiveMonth,
+  getMonthKey,
   getPaidInvoicesMap,
   getSavedCardLimits,
   isCreditEntry,
@@ -98,7 +100,10 @@ export function FinancialAccountsHub({
     [accounts]
   )
 
-  // Calcula saldos por conta bancária (mês atual e acumulado até o mês)
+  const currentMonthKey = getMonthKey(new Date())
+  const isCurrentMonth = month === currentMonthKey
+
+  // Calcula saldos por conta bancária (saldo real via Open Finance quando disponível no mês atual)
   const bankBalances = useMemo(() => {
     return bankAccounts.map((acc) => {
       // Lançamentos do mês vinculados a esta conta (exceto compras a crédito)
@@ -123,6 +128,12 @@ export function FinancialAccountsHub({
         (s, item) => s + (item.type === 'income' ? 1 : -1) * Number(item.amount),
         0
       )
+      const hasSyncedBalance =
+        acc.external_source === 'pluggy' &&
+        acc.external_balance !== null &&
+        acc.external_balance !== undefined &&
+        isCurrentMonth
+      const displayBalance = hasSyncedBalance ? Number(acc.external_balance) : accumulatedBalance
 
       return {
         ...acc,
@@ -130,35 +141,57 @@ export function FinancialAccountsHub({
         monthExpenses,
         monthNet: monthIncomes - monthExpenses,
         accumulatedBalance,
+        displayBalance,
+        hasSyncedBalance,
         txCount: monthTx.length
       }
     })
-  }, [bankAccounts, entries, allEntries])
+  }, [bankAccounts, entries, allEntries, isCurrentMonth])
 
   // Calcula faturas de cada cartão de crédito no mês selecionado + limite utilizado
   const creditCardInvoices = useMemo(() => {
-    const today = new Date()
-    const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`
-    const currentDay = today.getDate()
+    const currentDay = new Date().getDate()
 
     return creditCards.map((card) => {
-      // Lançamentos de crédito deste cartão no mês selecionado
+      // Lançamentos de crédito deste cartão no mês selecionado (abatendo estornos/reembolsos)
       const invoiceItems = entries.filter(
         (item) => item.account_id === card.id && isCreditEntry(item, card)
       )
-      const invoiceTotal = invoiceItems.reduce((s, item) => s + Number(item.amount), 0)
+      const invoiceRefunds = entries.filter(
+        (item) =>
+          item.account_id === card.id &&
+          item.type === 'income' &&
+          !isNeutralEntry(item) &&
+          !item.is_invoice_payment
+      )
+      const grossInvoiceTotal = invoiceItems.reduce((s, item) => s + Number(item.amount), 0)
+      const refundsTotal = invoiceRefunds.reduce((s, item) => s + Number(item.amount), 0)
+      const invoiceTotal = Math.max(0, grossInvoiceTotal - refundsTotal)
 
       // Total comprometido em faturas abertas/futuras para barra de limite
       const futureAndCurrentItems = allEntries.filter((item) => {
         if (item.type === 'marker' || item.account_id !== card.id || !isCreditEntry(item, card)) return false
-        const itemMonth = item.date?.slice(0, 7) || ''
+        const itemMonth = getEffectiveMonth(item)
         const invPaid = Boolean(paidInvoices[`${card.id}_${itemMonth}`])
         return itemMonth >= month && !invPaid
       })
-      const usedLimit = futureAndCurrentItems.reduce((s, item) => s + Number(item.amount), 0)
+      const calculatedUsedLimit = futureAndCurrentItems.reduce((s, item) => s + Number(item.amount), 0)
 
       const limitValue = Number(card.credit_limit) || Number(cardLimits[card.id]) || 0
-      const availableLimit = limitValue > 0 ? Math.max(0, limitValue - usedLimit) : null
+      const hasSyncedLimit =
+        card.external_source === 'pluggy' &&
+        card.external_available_limit !== null &&
+        card.external_available_limit !== undefined &&
+        isCurrentMonth &&
+        limitValue > 0
+      const availableLimit = hasSyncedLimit
+        ? Math.max(0, Number(card.external_available_limit))
+        : limitValue > 0
+        ? Math.max(0, limitValue - calculatedUsedLimit)
+        : null
+      const usedLimit = hasSyncedLimit
+        ? Math.max(0, limitValue - availableLimit)
+        : calculatedUsedLimit
       const limitPercent = limitValue > 0 ? Math.min(100, Math.round((usedLimit / limitValue) * 100)) : null
 
       const isPaid = Boolean(paidInvoices[`${card.id}_${month}`])
@@ -179,17 +212,19 @@ export function FinancialAccountsHub({
       return {
         ...card,
         invoiceTotal,
+        refundsTotal,
         itemsCount: invoiceItems.length,
         usedLimit,
         limitValue,
         availableLimit,
         limitPercent,
+        hasSyncedLimit,
         isPaid,
         statusLabel,
         statusTone
       }
     })
-  }, [creditCards, entries, allEntries, month, paidInvoices, cardLimits])
+  }, [creditCards, entries, allEntries, month, currentMonthKey, isCurrentMonth, paidInvoices, cardLimits])
 
   // Resumo Anual e Evolução Patrimonial
   const selectedYear = month ? month.slice(0, 4) : String(new Date().getFullYear())
@@ -197,7 +232,7 @@ export function FinancialAccountsHub({
     const yearItems = allEntries.filter(
       (item) =>
         item.type !== 'marker' &&
-        item.date?.startsWith(selectedYear) &&
+        getEffectiveMonth(item).startsWith(selectedYear) &&
         !isNeutralEntry(item)
     )
     const yearIncome = yearItems
@@ -208,14 +243,17 @@ export function FinancialAccountsHub({
       .reduce((s, i) => s + Number(i.amount), 0)
 
     const monthsWithExpenses = new Set(
-      yearItems.filter((i) => i.type === 'expense').map((i) => i.date.slice(0, 7))
+      yearItems.filter((i) => i.type === 'expense').map((i) => getEffectiveMonth(i))
     ).size
     const avgMonthlyExpense = monthsWithExpenses > 0 ? yearExpense / monthsWithExpenses : 0
 
-    // Saldo líquido histórico de todas as movimentações até o momento
-    const totalLiquidBalance = allEntries
-      .filter((item) => item.type !== 'marker' && !isNeutralEntry(item))
-      .reduce((s, item) => s + (item.type === 'income' ? 1 : -1) * Number(item.amount), 0)
+    const hasAnySyncedBank = bankBalances.some((b) => b.hasSyncedBalance)
+    // Quando há contas com saldo real via Open Finance no mês atual, consolida direto o saldo bancário exibido
+    const totalLiquidBalance = hasAnySyncedBank
+      ? bankBalances.reduce((s, b) => s + b.displayBalance, 0)
+      : allEntries
+          .filter((item) => item.type !== 'marker' && !isNeutralEntry(item))
+          .reduce((s, item) => s + (item.type === 'income' ? 1 : -1) * Number(item.amount), 0)
 
     const totalNetWorth = totalLiquidBalance + savingsTotal
 
@@ -228,7 +266,7 @@ export function FinancialAccountsHub({
       savingsTotal,
       totalNetWorth
     }
-  }, [allEntries, selectedYear, savingsTotal])
+  }, [allEntries, bankBalances, selectedYear, savingsTotal])
 
   const handleToggleInvoicePaid = (cardId) => {
     const currentlyPaid = Boolean(paidInvoices[`${cardId}_${month}`])
@@ -348,6 +386,7 @@ export function FinancialAccountsHub({
                       <small>
                         {card.closing_day ? `Fecha dia ${card.closing_day}` : 'Sem fechamento'}
                         {card.due_day ? ` • Vence dia ${card.due_day}` : ''}
+                        {card.external_source === 'pluggy' ? ' • Open Finance' : ''}
                       </small>
                     </div>
                   </div>
@@ -455,7 +494,10 @@ export function FinancialAccountsHub({
                     />
                     <div className="fin-acc-meta">
                       <strong>{acc.name}</strong>
-                      <small>{acc.kind === 'card' ? 'Cartão de Débito' : 'Conta Corrente / Digital'}</small>
+                      <small>
+                        {acc.kind === 'card' ? 'Cartão de Débito' : 'Conta Corrente / Digital'}
+                        {acc.external_source === 'pluggy' ? ' • Open Finance' : ''}
+                      </small>
                     </div>
                   </div>
                   {onFilterAccount && (
@@ -472,9 +514,9 @@ export function FinancialAccountsHub({
 
                 <div className="fin-bank-balances">
                   <div className="fin-bal-main">
-                    <span>Saldo acumulado</span>
-                    <strong className={acc.accumulatedBalance < 0 ? 'neg' : 'pos'}>
-                      <Money value={acc.accumulatedBalance} />
+                    <span>{acc.hasSyncedBalance ? 'Saldo no banco' : 'Saldo acumulado'}</span>
+                    <strong className={acc.displayBalance < 0 ? 'neg' : 'pos'}>
+                      <Money value={acc.displayBalance} />
                     </strong>
                   </div>
                   <div className="fin-bal-month">

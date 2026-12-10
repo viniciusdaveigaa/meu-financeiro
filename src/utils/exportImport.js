@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf'
-import { formatMoney, formatMonthName, formatDateLabel } from './formatters.js'
+import { formatMoney, formatMonthName, formatDateLabel, isNeutralEntry } from './formatters.js'
 import { getCategoryLabel } from '../constants/categories.js'
 import { cleanTransactionDescription } from './bankParsers.js'
 
@@ -341,10 +341,10 @@ export function generatePdfReport({
 
   // Métricas
   const incomes = entries
-    .filter((i) => i.type === 'income' && i.affects_balance !== false)
+    .filter((i) => i.type === 'income' && !isNeutralEntry(i))
     .reduce((sum, i) => sum + Number(i.amount), 0)
   const expenses = entries
-    .filter((i) => i.type === 'expense' && i.affects_balance !== false)
+    .filter((i) => i.type === 'expense' && !isNeutralEntry(i))
     .reduce((sum, i) => sum + Number(i.amount), 0)
   const net = incomes - expenses
   const savingsRate = incomes > 0 ? Math.max(0, Math.round(((incomes - expenses) / incomes) * 100)) : 0
@@ -352,7 +352,7 @@ export function generatePdfReport({
   // Despesas por Categoria
   const catTotals = {}
   entries
-    .filter((i) => i.type === 'expense' && i.affects_balance !== false)
+    .filter((i) => i.type === 'expense' && !isNeutralEntry(i))
     .forEach((i) => {
       catTotals[i.category] = (catTotals[i.category] || 0) + Number(i.amount)
     })

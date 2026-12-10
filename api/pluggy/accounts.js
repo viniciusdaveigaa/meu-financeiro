@@ -1,0 +1,77 @@
+import {
+  HttpError,
+  getPluggyAccounts,
+  getPluggyItem,
+  getQuery,
+  handleApiError,
+  isValidItemId,
+  requireSupabaseUser,
+  sendJson
+} from '../_lib/pluggy.js'
+
+export default async function handler(req, res) {
+  if (req.method !== 'GET') {
+    return sendJson(res, 405, { error: 'Método não permitido.' })
+  }
+
+  try {
+    const { supabase } = await requireSupabaseUser(req)
+    const query = getQuery(req)
+    const itemId = String(query.itemId || '').trim()
+
+    if (!isValidItemId(itemId)) {
+      throw new HttpError(400, 'Informe um itemId válido da Pluggy.', 'INVALID_ITEM_ID')
+    }
+
+    const [{ data: existingConn, error: connErr }, { data: localAccounts, error: accErr }] =
+      await Promise.all([
+        supabase.from('pluggy_connections').select('item_id, connector_name').eq('item_id', itemId).maybeSingle(),
+        supabase.from('accounts').select('id, name, kind, card_type, external_source, external_id').order('created_at')
+      ])
+
+    if (connErr) throw connErr
+    if (accErr) throw accErr
+    if (!existingConn) {
+      throw new HttpError(404, 'Conexão Open Finance não encontrada para este usuário.', 'CONNECTION_NOT_FOUND')
+    }
+
+    const [item, pluggyAccounts] = await Promise.all([
+      getPluggyItem(itemId),
+      getPluggyAccounts(itemId)
+    ])
+
+    const supported = pluggyAccounts
+      .filter((acc) => {
+        const t = String(acc?.type || '').toUpperCase()
+        return t === 'BANK' || t === 'CREDIT'
+      })
+      .map((acc) => {
+        const extId = String(acc.id)
+        const linked = (localAccounts || []).find(
+          (l) => l.external_source === 'pluggy' && l.external_id === extId
+        )
+        return {
+          id: extId,
+          name: String(acc.marketingName || acc.name || 'Conta Open Finance').trim(),
+          type: String(acc.type || '').toUpperCase() === 'CREDIT' ? 'credit' : 'bank',
+          subtype: acc.subtype || null,
+          balance: Number(acc.balance) || 0,
+          creditLimit: Number(acc.creditData?.creditLimit) || null,
+          availableCreditLimit:
+            acc.creditData?.availableCreditLimit != null
+              ? Number(acc.creditData.availableCreditLimit)
+              : null,
+          linkedLocalAccountId: linked?.id || ''
+        }
+      })
+
+    return sendJson(res, 200, {
+      itemId,
+      connectorName: item?.connector?.name || existingConn.connector_name || 'Open Finance',
+      status: item?.status || 'UPDATED',
+      accounts: supported
+    })
+  } catch (err) {
+    return handleApiError(res, err)
+  }
+}

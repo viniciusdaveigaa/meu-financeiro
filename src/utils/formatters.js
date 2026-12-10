@@ -173,6 +173,19 @@ export function calculateInvoiceMonth(purchaseDateStr, closingDay) {
 }
 
 /**
+ * Retorna o mês contábil ('YYYY-MM') do lançamento:
+ * para itens de cartão vinculados a uma fatura (`invoice_month`), respeita o mês da fatura
+ * preservando `date` como a data real da compra.
+ */
+export function getEffectiveMonth(item) {
+  if (!item) return ''
+  if (typeof item.invoice_month === 'string' && /^\d{4}-\d{2}$/.test(item.invoice_month)) {
+    return item.invoice_month
+  }
+  return typeof item.date === 'string' ? item.date.slice(0, 7) : ''
+}
+
+/**
  * Define se um lançamento é neutro (ex.: Reserva / Transferência entre contas)
  * Compras no cartão de crédito (payment_method === 'credit') NÃO são neutras:
  * elas devem somar normalmente nas Saídas, Categorias, Orçamentos e Gráficos do mês da fatura.

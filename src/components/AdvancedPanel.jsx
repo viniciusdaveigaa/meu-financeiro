@@ -251,21 +251,21 @@ export function AdvancedPanel({
 
     let insertRes = await supabase
       .from('accounts')
-      .insert({ ...payload, logo: logo || null })
+      .insert(payload)
       .select()
 
     if (insertRes.error) {
       const { credit_limit, ...withoutLimit } = payload
       insertRes = await supabase
         .from('accounts')
-        .insert({ ...withoutLimit, logo: logo || null })
+        .insert(withoutLimit)
         .select()
     }
 
     if (insertRes.error) {
       insertRes = await supabase
         .from('accounts')
-        .insert({ name: cleanName, kind, user_id: currentUserId, logo: logo || null })
+        .insert({ name: cleanName, kind, user_id: currentUserId })
         .select()
     }
 
@@ -337,8 +337,7 @@ export function AdvancedPanel({
         card_type: cardTypeVal,
         closing_day: closingVal,
         due_day: dueVal,
-        credit_limit: editLimitNumeric > 0 ? editLimitNumeric : null,
-        logo: editingAccount.logo || null
+        credit_limit: editLimitNumeric > 0 ? editLimitNumeric : null
       })
       .eq('id', editingAccount.id)
 
@@ -350,8 +349,7 @@ export function AdvancedPanel({
           kind: editingAccount.kind,
           card_type: cardTypeVal,
           closing_day: closingVal,
-          due_day: dueVal,
-          logo: editingAccount.logo || null
+          due_day: dueVal
         })
         .eq('id', editingAccount.id)
     }
