@@ -1,5 +1,6 @@
 import {
   HttpError,
+  assertItemOwnership,
   buildLocalAccountDraft,
   getPluggyAccounts,
   getPluggyCreditCardBills,
@@ -180,7 +181,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { user, supabase } = await requireSupabaseUser(req)
+    const { user, supabase, credentials } = await requireSupabaseUser(req)
     const body = await readJsonBody(req)
 
     const itemId = String(body.itemId || '').trim()
@@ -199,7 +200,8 @@ export default async function handler(req, res) {
       ? new Set(body.accountIds.map(String))
       : null
 
-    let item = await getPluggyItem(itemId)
+    let item = await getPluggyItem(itemId, credentials)
+    assertItemOwnership(item, user.id)
     const connectorName = String(item?.connector?.name || body.connectorName || 'Open Finance').trim()
     const connectorId = Number(item?.connector?.id) || null
     const isProxyMeuPluggy = isMeuPluggyConnector(connectorName)
@@ -213,7 +215,7 @@ export default async function handler(req, res) {
           reason: 'Conexões via Meu Pluggy são atualizadas automaticamente a cada 24h.'
         }
       } else {
-        refreshInfo = await triggerPluggyItemRefresh(itemId)
+        refreshInfo = await triggerPluggyItemRefresh(itemId, credentials)
         if (!refreshInfo?.skipped && refreshInfo?.id) {
           item = refreshInfo
         }
@@ -239,12 +241,21 @@ export default async function handler(req, res) {
         { onConflict: 'user_id,item_id' }
       )
 
-    if (upsertConnErr) throw upsertConnErr
+    if (upsertConnErr) {
+      if (upsertConnErr.code === '23505') {
+        throw new HttpError(
+          403,
+          'Esta conexão da Pluggy já está vinculada a outro usuário.',
+          'ITEM_ALREADY_CLAIMED'
+        )
+      }
+      throw upsertConnErr
+    }
 
     const [pluggyAccounts, investments, localAccountsRes, existingExternalIds, manualPool] =
       await Promise.all([
-        getPluggyAccounts(itemId),
-        getPluggyInvestments(itemId),
+        getPluggyAccounts(itemId, credentials),
+        getPluggyInvestments(itemId, credentials),
         supabase.from('accounts').select('*').order('created_at'),
         fetchExistingExternalIds(supabase),
         skipProbableDuplicates
@@ -287,8 +298,8 @@ export default async function handler(req, res) {
         const extAccountId = String(pair.pluggyAccount.id)
         const isCredit = String(pair.pluggyAccount.type || '').toUpperCase() === 'CREDIT'
         const [rawTransactions, billMonthMap] = await Promise.all([
-          getPluggyTransactions(extAccountId, { dateFrom, dateTo }),
-          isCredit ? getPluggyCreditCardBills(extAccountId) : Promise.resolve(new Map())
+          getPluggyTransactions(extAccountId, { dateFrom, dateTo, credentials }),
+          isCredit ? getPluggyCreditCardBills(extAccountId, credentials) : Promise.resolve(new Map())
         ])
         return { ...pair, extAccountId, isCredit, rawTransactions, billMonthMap }
       })

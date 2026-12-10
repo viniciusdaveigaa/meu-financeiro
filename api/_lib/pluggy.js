@@ -4,9 +4,10 @@ import { cleanTransactionDescription, guessCategory } from '../../src/utils/bank
 const PLUGGY_BASE_URL = 'https://api.pluggy.ai'
 const API_KEY_TTL_MS = 90 * 60 * 1000 // API keys da Pluggy expiram em ~2h
 const ITEM_ID_REGEX = /^[a-zA-Z0-9_-]{4,120}$/
+const MAX_REDIRECT_HOPS = 3
 
-let cachedApiKey = null
-let cachedApiKeyExpiresAt = 0
+// Cache isolado por clientId para jamais cruzar apiKey entre usuários com credenciais distintas
+const apiKeyCache = new Map()
 
 export class HttpError extends Error {
   constructor(status, message, code = 'ERROR', details = null) {
@@ -17,8 +18,119 @@ export class HttpError extends Error {
   }
 }
 
-export function isPluggyConfigured() {
-  return Boolean(process.env.PLUGGY_CLIENT_ID?.trim() && process.env.PLUGGY_CLIENT_SECRET?.trim())
+function normalizeEmail(email = '') {
+  return String(email || '').trim().toLowerCase()
+}
+
+function parseAllowedEmails() {
+  const raw = String(process.env.PLUGGY_ALLOWED_EMAILS || '').trim()
+  if (!raw) return null
+  const set = new Set(
+    raw
+      .split(/[,;\s]+/)
+      .map(normalizeEmail)
+      .filter(Boolean)
+  )
+  return set.size > 0 ? set : null
+}
+
+function parsePerUserCredentialsMap() {
+  const raw = String(process.env.PLUGGY_CREDENTIALS_JSON || '').trim()
+  if (!raw) return null
+
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new HttpError(
+      500,
+      'A variável PLUGGY_CREDENTIALS_JSON contém JSON inválido no servidor.',
+      'PLUGGY_CONFIG_INVALID'
+    )
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(
+      500,
+      'PLUGGY_CREDENTIALS_JSON deve ser um objeto mapeando e-mail para { clientId, clientSecret }.',
+      'PLUGGY_CONFIG_INVALID'
+    )
+  }
+
+  const map = new Map()
+  for (const [email, creds] of Object.entries(parsed)) {
+    const key = normalizeEmail(email)
+    const clientId = String(creds?.clientId || '').trim()
+    const clientSecret = String(creds?.clientSecret || '').trim()
+    if (key && clientId && clientSecret) {
+      map.set(key, { clientId, clientSecret })
+    }
+  }
+  return map
+}
+
+function getDefaultPluggyCredentials() {
+  const clientId = String(process.env.PLUGGY_CLIENT_ID || '').trim()
+  const clientSecret = String(process.env.PLUGGY_CLIENT_SECRET || '').trim()
+  if (!clientId || !clientSecret) return null
+  return { clientId, clientSecret }
+}
+
+export function assertOpenFinanceAllowed(user) {
+  const email = normalizeEmail(user?.email)
+  const allowedEmails = parseAllowedEmails()
+  if (allowedEmails && (!email || !allowedEmails.has(email))) {
+    throw new HttpError(
+      403,
+      'Seu e-mail não está autorizado a utilizar o Open Finance nesta instância.',
+      'OPEN_FINANCE_FORBIDDEN'
+    )
+  }
+
+  const perUserMap = parsePerUserCredentialsMap()
+  const defaultCreds = getDefaultPluggyCredentials()
+  // Se apenas PLUGGY_CREDENTIALS_JSON estiver configurado (sem credencial padrão), restringe aos e-mails mapeados
+  if (perUserMap && !defaultCreds && (!email || !perUserMap.has(email))) {
+    throw new HttpError(
+      403,
+      'Seu e-mail ainda não possui credenciais Open Finance configuradas no servidor.',
+      'OPEN_FINANCE_FORBIDDEN'
+    )
+  }
+}
+
+export function resolvePluggyCredentials(user) {
+  const email = normalizeEmail(user?.email)
+  const perUserMap = parsePerUserCredentialsMap()
+  if (perUserMap && email && perUserMap.has(email)) {
+    return perUserMap.get(email)
+  }
+  return getDefaultPluggyCredentials()
+}
+
+export function isPluggyConfigured(user = null) {
+  try {
+    return Boolean(resolvePluggyCredentials(user))
+  } catch {
+    return false
+  }
+}
+
+export function assertSafePluggyUrl(pathOrUrl) {
+  let resolved
+  try {
+    resolved = new URL(String(pathOrUrl || ''), PLUGGY_BASE_URL)
+  } catch {
+    throw new HttpError(502, 'URL inválida recebida para a API Pluggy.', 'PLUGGY_INVALID_URL')
+  }
+  if (resolved.origin !== PLUGGY_BASE_URL || resolved.protocol !== 'https:') {
+    throw new HttpError(
+      502,
+      'Bloqueado redirecionamento ou paginação para domínio fora de api.pluggy.ai.',
+      'PLUGGY_UNTRUSTED_ORIGIN'
+    )
+  }
+  return resolved.toString()
 }
 
 export function isValidItemId(value) {
@@ -158,20 +270,38 @@ export async function requireSupabaseUser(req) {
     throw new HttpError(401, 'Token de sessão inválido ou expirado. Entre novamente.', 'UNAUTHORIZED')
   }
 
-  return { user: data.user, supabase }
+  assertOpenFinanceAllowed(data.user)
+  const credentials = resolvePluggyCredentials(data.user)
+
+  return { user: data.user, supabase, credentials }
 }
 
 async function pluggyFetch(pathOrUrl, { method = 'GET', apiKey, body } = {}) {
-  const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${PLUGGY_BASE_URL}${pathOrUrl}`
+  let currentUrl = assertSafePluggyUrl(pathOrUrl)
   const headers = { Accept: 'application/json' }
   if (apiKey) headers['X-API-KEY'] = apiKey
   if (body !== undefined) headers['Content-Type'] = 'application/json'
 
-  const response = await fetch(url, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined
-  })
+  let response
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    response = await fetch(currentUrl, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      redirect: 'manual'
+    })
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      if (!location || hop === MAX_REDIRECT_HOPS) {
+        throw new HttpError(502, 'Redirecionamento inesperado da API Pluggy.', 'PLUGGY_REDIRECT_ERROR')
+      }
+      // Garante que o cabeçalho X-API-KEY jamais seja enviado para outro domínio em redirecionamentos
+      currentUrl = assertSafePluggyUrl(new URL(location, currentUrl).toString())
+      continue
+    }
+    break
+  }
 
   const text = await response.text()
   let json = null
@@ -196,24 +326,27 @@ async function pluggyFetch(pathOrUrl, { method = 'GET', apiKey, body } = {}) {
   return json
 }
 
-export async function getPluggyApiKey({ forceRefresh = false } = {}) {
-  if (!isPluggyConfigured()) {
+export async function getPluggyApiKey(credentials, { forceRefresh = false } = {}) {
+  const resolvedCreds = credentials || getDefaultPluggyCredentials()
+  if (!resolvedCreds?.clientId || !resolvedCreds?.clientSecret) {
     throw new HttpError(
       503,
-      'Defina PLUGGY_CLIENT_ID e PLUGGY_CLIENT_SECRET nas variáveis de ambiente do servidor (.env local ou Vercel).',
+      'Defina PLUGGY_CLIENT_ID e PLUGGY_CLIENT_SECRET (ou PLUGGY_CREDENTIALS_JSON por e-mail) nas variáveis de ambiente do servidor.',
       'PLUGGY_NOT_CONFIGURED'
     )
   }
 
-  if (!forceRefresh && cachedApiKey && Date.now() < cachedApiKeyExpiresAt) {
-    return cachedApiKey
+  const cacheKey = resolvedCreds.clientId
+  const cached = apiKeyCache.get(cacheKey)
+  if (!forceRefresh && cached && Date.now() < cached.expiresAt) {
+    return cached.apiKey
   }
 
   const data = await pluggyFetch('/auth', {
     method: 'POST',
     body: {
-      clientId: process.env.PLUGGY_CLIENT_ID.trim(),
-      clientSecret: process.env.PLUGGY_CLIENT_SECRET.trim()
+      clientId: resolvedCreds.clientId,
+      clientSecret: resolvedCreds.clientSecret
     }
   })
 
@@ -221,46 +354,50 @@ export async function getPluggyApiKey({ forceRefresh = false } = {}) {
     throw new HttpError(502, 'A Pluggy não retornou uma apiKey válida.', 'PLUGGY_AUTH_FAILED')
   }
 
-  cachedApiKey = data.apiKey
-  cachedApiKeyExpiresAt = Date.now() + API_KEY_TTL_MS
-  return cachedApiKey
+  apiKeyCache.set(cacheKey, {
+    apiKey: data.apiKey,
+    expiresAt: Date.now() + API_KEY_TTL_MS
+  })
+  return data.apiKey
 }
 
 async function pluggyAuthedFetch(pathOrUrl, options = {}) {
-  const apiKey = await getPluggyApiKey()
+  const { credentials, ...fetchOptions } = options
+  const apiKey = await getPluggyApiKey(credentials)
   try {
-    return await pluggyFetch(pathOrUrl, { ...options, apiKey })
+    return await pluggyFetch(pathOrUrl, { ...fetchOptions, apiKey })
   } catch (err) {
     if (err instanceof HttpError && err.details?.upstreamStatus === 401) {
-      const freshKey = await getPluggyApiKey({ forceRefresh: true })
-      return pluggyFetch(pathOrUrl, { ...options, apiKey: freshKey })
+      const freshKey = await getPluggyApiKey(credentials, { forceRefresh: true })
+      return pluggyFetch(pathOrUrl, { ...fetchOptions, apiKey: freshKey })
     }
     throw err
   }
 }
 
-export async function createConnectToken({ itemId, clientUserId } = {}) {
+export async function createConnectToken({ itemId, clientUserId, credentials } = {}) {
   const payload = {}
   if (itemId) payload.itemId = itemId
   if (clientUserId) {
     payload.options = { clientUserId }
   }
-  const data = await pluggyAuthedFetch('/connect_token', { method: 'POST', body: payload })
+  const data = await pluggyAuthedFetch('/connect_token', { method: 'POST', body: payload, credentials })
   if (!data?.accessToken) {
     throw new HttpError(502, 'A Pluggy não retornou um accessToken.', 'PLUGGY_TOKEN_FAILED')
   }
   return data.accessToken
 }
 
-export async function getPluggyItem(itemId) {
-  return pluggyAuthedFetch(`/items/${encodeURIComponent(itemId)}`)
+export async function getPluggyItem(itemId, credentials) {
+  return pluggyAuthedFetch(`/items/${encodeURIComponent(itemId)}`, { credentials })
 }
 
-export async function triggerPluggyItemRefresh(itemId) {
+export async function triggerPluggyItemRefresh(itemId, credentials) {
   try {
     return await pluggyAuthedFetch(`/items/${encodeURIComponent(itemId)}`, {
       method: 'PATCH',
-      body: {}
+      body: {},
+      credentials
     })
   } catch (err) {
     // Proxy items do Meu Pluggy ou limites de frequência recusam refresh manual imediato;
@@ -269,24 +406,24 @@ export async function triggerPluggyItemRefresh(itemId) {
   }
 }
 
-export async function getPluggyAccounts(itemId) {
+export async function getPluggyAccounts(itemId, credentials) {
   const query = `?itemId=${encodeURIComponent(itemId)}`
   try {
-    const data = await pluggyAuthedFetch(`/accounts${query}`)
+    const data = await pluggyAuthedFetch(`/accounts${query}`, { credentials })
     return Array.isArray(data?.results) ? data.results : []
   } catch (err) {
     if (err instanceof HttpError && err.details?.upstreamStatus === 404) {
-      const data = await pluggyAuthedFetch(`/v2/accounts${query}`)
+      const data = await pluggyAuthedFetch(`/v2/accounts${query}`, { credentials })
       return Array.isArray(data?.results) ? data.results : []
     }
     throw err
   }
 }
 
-export async function getPluggyInvestments(itemId) {
+export async function getPluggyInvestments(itemId, credentials) {
   const query = `?itemId=${encodeURIComponent(itemId)}`
   try {
-    const data = await pluggyAuthedFetch(`/investments${query}`)
+    const data = await pluggyAuthedFetch(`/investments${query}`, { credentials })
     const list = Array.isArray(data?.results) ? data.results : []
     return list.map((inv) => ({
       id: String(inv.id || ''),
@@ -299,9 +436,9 @@ export async function getPluggyInvestments(itemId) {
   }
 }
 
-export async function getPluggyCreditCardBills(accountId) {
+export async function getPluggyCreditCardBills(accountId, credentials) {
   try {
-    const data = await pluggyAuthedFetch(`/bills?accountId=${encodeURIComponent(accountId)}`)
+    const data = await pluggyAuthedFetch(`/bills?accountId=${encodeURIComponent(accountId)}`, { credentials })
     const bills = Array.isArray(data?.results) ? data.results : []
     const billMonthMap = new Map()
     for (const bill of bills) {
@@ -315,7 +452,7 @@ export async function getPluggyCreditCardBills(accountId) {
   }
 }
 
-export async function getPluggyTransactions(accountId, { dateFrom, dateTo }) {
+export async function getPluggyTransactions(accountId, { dateFrom, dateTo, credentials }) {
   const MAX_PAGES = 40
   const results = []
 
@@ -329,15 +466,17 @@ export async function getPluggyTransactions(accountId, { dateFrom, dateTo }) {
 
     while (nextPath && pages < MAX_PAGES) {
       pages += 1
-      const pageData = await pluggyAuthedFetch(nextPath)
+      const pageData = await pluggyAuthedFetch(nextPath, { credentials })
       if (Array.isArray(pageData?.results)) {
         results.push(...pageData.results)
       }
 
       if (!pageData?.next) {
         nextPath = null
-      } else if (pageData.next.startsWith('http') || pageData.next.startsWith('/')) {
-        nextPath = pageData.next
+      } else if (pageData.next.startsWith('http')) {
+        nextPath = assertSafePluggyUrl(pageData.next)
+      } else if (pageData.next.startsWith('/')) {
+        nextPath = assertSafePluggyUrl(pageData.next)
       } else if (pageData.next.startsWith('?')) {
         nextPath = `/v2/transactions${pageData.next}`
       } else {
@@ -364,7 +503,7 @@ export async function getPluggyTransactions(accountId, { dateFrom, dateTo }) {
     if (dateFrom) legacyParams.set('from', dateFrom)
     if (dateTo) legacyParams.set('to', dateTo)
 
-    const pageData = await pluggyAuthedFetch(`/transactions?${legacyParams.toString()}`)
+    const pageData = await pluggyAuthedFetch(`/transactions?${legacyParams.toString()}`, { credentials })
     if (Array.isArray(pageData?.results)) {
       results.push(...pageData.results)
     }
@@ -373,6 +512,17 @@ export async function getPluggyTransactions(accountId, { dateFrom, dateTo }) {
   }
 
   return results
+}
+
+export function assertItemOwnership(item, userId) {
+  const ownerId = item?.clientUserId ? String(item.clientUserId).trim() : ''
+  if (ownerId && ownerId !== String(userId)) {
+    throw new HttpError(
+      403,
+      'Esta conexão da Pluggy pertence a outro usuário e não pode ser vinculada a esta conta.',
+      'ITEM_OWNERSHIP_MISMATCH'
+    )
+  }
 }
 
 function normalizeText(value = '') {

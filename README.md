@@ -32,7 +32,7 @@ No Supabase, em Authentication > URL Configuration, adicione a URL pública da h
 
 ## Open Finance automático (Pluggy / Meu Pluggy)
 
-1. No Supabase (**SQL Editor**), execute também `supabase/migrations/015_pluggy_open_finance.sql` e `supabase/migrations/016_pluggy_balances_and_improvements.sql`.
+1. No Supabase (**SQL Editor**), execute também `015_pluggy_open_finance.sql`, `016_pluggy_balances_and_improvements.sql` e `017_pluggy_security_hardening.sql`.
 2. Para uso pessoal gratuito com o Nubank:
    - Crie sua conta em [meu.pluggy.ai](https://meu.pluggy.ai) e conecte seu Nubank via Open Finance.
    - No dashboard da Pluggy (`dashboard.pluggy.ai`), copie `Client ID` e `Client Secret`.
@@ -40,6 +40,8 @@ No Supabase, em Authentication > URL Configuration, adicione a URL pública da h
 3. Adicione as credenciais **sem prefixo `VITE_`** no `.env` local (e nas *Environment Variables* da Vercel, se hospedar lá):
    - `PLUGGY_CLIENT_ID`
    - `PLUGGY_CLIENT_SECRET`
+   - *(Recomendado em URL pública)* `PLUGGY_ALLOWED_EMAILS=voce@email.com` (separe múltiplos e-mails por vírgula).
+   - *(Opcional para uso de duas pessoas, cada uma com sua conta própria no Meu Pluggy)* `PLUGGY_CREDENTIALS_JSON={"voce@email.com":{"clientId":"...","clientSecret":"..."},"outrapessoa@email.com":{"clientId":"...","clientSecret":"..."}}`.
 4. Rode `npm run dev` (ou `npm run dev:mobile` para abrir pelo IP da máquina no celular na mesma rede Wi-Fi). As rotas `/api/connect-token`, `/api/pluggy/connections` e `/api/pluggy/sync` funcionam tanto localmente via middleware do Vite quanto como Serverless Functions na Vercel — sempre validando o JWT do Supabase e mantendo o RLS ativo (sem `service_role key`).
 5. No app, clique em **Open Finance** (no hub de contas, no extrato ou no menu do perfil), selecione **Conectar conta**, escolha o conector **MeuPluggy** e conclua o login. As contas e transações serão importadas com deduplicação automática.
 

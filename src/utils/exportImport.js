@@ -26,6 +26,16 @@ function truncateText(str = '', maxLength = 32) {
 /**
  * Exporta lançamentos em formato CSV compatível com Excel e Google Planilhas
  */
+/**
+ * Escapa uma célula CSV protegendo contra aspas desbalanceadas, quebras de linha
+ * e CSV Formula Injection (=, +, -, @, tab/CR no início da célula).
+ */
+export function escapeCsvCell(value = '') {
+  const flat = String(value ?? '').replace(/[\r\n]+/g, ' ')
+  const safe = /^[\s]*[=+\-@\t\r]/.test(flat) ? `'${flat}` : flat
+  return `"${safe.replace(/"/g, '""')}"`
+}
+
 export function exportToCsv({ entries = [], month = '', accounts = [] }) {
   const accountMap = Object.fromEntries((accounts || []).map((acc) => [acc.id, acc.name]))
   const bom = '\uFEFF' // Garante caracteres acentuados corretos no Microsoft Excel
@@ -34,14 +44,14 @@ export function exportToCsv({ entries = [], month = '', accounts = [] }) {
   const rows = entries.map((item) => {
     const date = item.date || ''
     const type = item.type === 'income' ? 'Receita' : 'Despesa'
-    const desc = `"${(item.description || '').replace(/"/g, '""')}"`
-    const cat = `"${getCategoryLabel(item.category)}"`
+    const desc = escapeCsvCell(item.description || '')
+    const cat = escapeCsvCell(getCategoryLabel(item.category))
     const amountNum = Number(item.amount || 0)
     const amountStr = amountNum.toLocaleString('pt-BR', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2
     })
-    const acc = `"${accountMap[item.account_id] || ''}"`
+    const acc = escapeCsvCell(accountMap[item.account_id] || '')
     const installment = item.installment_total
       ? `${item.installment_number || 1}/${item.installment_total}`
       : ''

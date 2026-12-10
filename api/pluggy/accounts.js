@@ -1,5 +1,6 @@
 import {
   HttpError,
+  assertItemOwnership,
   getPluggyAccounts,
   getPluggyItem,
   getQuery,
@@ -15,7 +16,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { supabase } = await requireSupabaseUser(req)
+    const { user, supabase, credentials } = await requireSupabaseUser(req)
     const query = getQuery(req)
     const itemId = String(query.itemId || '').trim()
 
@@ -36,9 +37,10 @@ export default async function handler(req, res) {
     }
 
     const [item, pluggyAccounts] = await Promise.all([
-      getPluggyItem(itemId),
-      getPluggyAccounts(itemId)
+      getPluggyItem(itemId, credentials),
+      getPluggyAccounts(itemId, credentials)
     ])
+    assertItemOwnership(item, user.id)
 
     const supported = pluggyAccounts
       .filter((acc) => {

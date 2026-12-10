@@ -16,8 +16,8 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { supabase } = await requireSupabaseUser(req)
-    const configured = isPluggyConfigured()
+    const { user, supabase, credentials } = await requireSupabaseUser(req)
+    const configured = Boolean(credentials) || isPluggyConfigured(user)
 
     if (req.method === 'GET') {
       const { data, error } = await supabase

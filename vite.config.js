@@ -14,6 +14,8 @@ function attachLocalApiMiddleware(middlewares, mode) {
   for (const key of [
     'PLUGGY_CLIENT_ID',
     'PLUGGY_CLIENT_SECRET',
+    'PLUGGY_ALLOWED_EMAILS',
+    'PLUGGY_CREDENTIALS_JSON',
     'SUPABASE_URL',
     'SUPABASE_ANON_KEY',
     'VITE_SUPABASE_URL',

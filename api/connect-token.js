@@ -15,7 +15,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { user, supabase } = await requireSupabaseUser(req)
+    const { user, supabase, credentials } = await requireSupabaseUser(req)
     const query = getQuery(req)
     const body = req.method === 'POST' ? await readJsonBody(req) : {}
     const requestedItemId = String(body.itemId || query.itemId || '').trim()
@@ -41,7 +41,8 @@ export default async function handler(req, res) {
 
     const accessToken = await createConnectToken({
       itemId,
-      clientUserId: user.id
+      clientUserId: user.id,
+      credentials
     })
 
     return sendJson(res, 200, { accessToken })

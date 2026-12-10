@@ -156,6 +156,7 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
   const dialog = useAppDialog()
   const [loading, setLoading] = useState(true)
   const [configured, setConfigured] = useState(true)
+  const [forbidden, setForbidden] = useState(false)
   const [migrationRequired, setMigrationRequired] = useState(false)
   const [connections, setConnections] = useState([])
   const [days, setDays] = useState(90)
@@ -181,12 +182,17 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
   const loadConnections = useCallback(async () => {
     setLoading(true)
     setErrorMessage('')
+    setForbidden(false)
     try {
       const data = await authorizedFetch('/api/pluggy/connections')
       setConfigured(Boolean(data.configured))
       setMigrationRequired(Boolean(data.migrationRequired))
       setConnections(Array.isArray(data.connections) ? data.connections : [])
     } catch (err) {
+      if (err.code === 'OPEN_FINANCE_FORBIDDEN' || err.status === 403) {
+        setForbidden(true)
+        setConnections([])
+      }
       setErrorMessage(err.message || 'Não foi possível carregar as conexões Open Finance.')
     } finally {
       setLoading(false)
@@ -345,7 +351,7 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
   }
 
   const isBusy = Boolean(syncingItemId || deletingItemId)
-  const canConnect = configured && !migrationRequired && !loading
+  const canConnect = configured && !forbidden && !migrationRequired && !loading
 
   return (
     <>
