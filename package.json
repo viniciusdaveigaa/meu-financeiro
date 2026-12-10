@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:mobile": "vite --host",
     "build": "vite build",
     "preview": "vite preview"
   },
@@ -15,7 +16,8 @@
     "logos-bancos-br": "^0.8.0",
     "lucide-react": "^1.54.0",
     "react": "^19.2.5",
-    "react-dom": "^19.2.5"
+    "react-dom": "^19.2.5",
+    "react-pluggy-connect": "^2.12.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.0.1",

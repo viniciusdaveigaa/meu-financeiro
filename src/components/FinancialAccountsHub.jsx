@@ -36,6 +36,7 @@ export function FinancialAccountsHub({
   accounts = [],
   onFilterAccount,
   onNewTransfer,
+  onOpenFinance,
   onNavigatePlanning
 }) {
   const [activeSection, setActiveSection] = useState('all') // 'all' | 'accounts' | 'cards' | 'wealth'
@@ -285,6 +286,18 @@ export function FinancialAccountsHub({
               <span>Patrimônio & {selectedYear}</span>
             </button>
           </div>
+
+          {onOpenFinance && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm fin-transfer-quick-btn"
+              onClick={onOpenFinance}
+              title="Conectar e sincronizar bancos via Open Finance (Pluggy)"
+            >
+              <Landmark size={14} />
+              <span>Open Finance</span>
+            </button>
+          )}
 
           {bankAccounts.length >= 2 && onNewTransfer && (
             <button

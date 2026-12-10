@@ -68,6 +68,7 @@ export function TransactionList({
   externalFilter = null,
   onClearExternalFilter,
   onAddNew,
+  onOpenFinance,
   compact = false,
   limit = 6,
   onViewAll,
@@ -358,6 +359,17 @@ export function TransactionList({
               <Download size={15} />
               <span className="hide-mobile">Exportar CSV</span>
             </button>
+            {onOpenFinance && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={onOpenFinance}
+                title="Sincronizar transações via Open Finance (Pluggy)"
+              >
+                <Landmark size={15} />
+                <span className="hide-mobile">Open Finance</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-outline btn-sm"

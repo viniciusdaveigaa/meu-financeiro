@@ -50,6 +50,7 @@ import {
 } from './utils/formatters'
 import { getSavedAccountLogos, resolveBankLogo } from './constants/bankLogos'
 import { FinancialAccountsHub } from './components/FinancialAccountsHub'
+import { OpenFinanceModal } from './components/OpenFinanceModal'
 
 function calculateTotal(items, type) {
   return items
@@ -90,6 +91,7 @@ function MainDashboard({ session, onSignOut }) {
   const [loadError, setLoadError] = useState('')
   const [modal, setModal] = useState(null)
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
+  const [openFinanceModalOpen, setOpenFinanceModalOpen] = useState(false)
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false)
   const [customizationModalOpen, setCustomizationModalOpen] = useState(false)
   const [userName, setUserName] = useState(() => session?.user?.user_metadata?.full_name || session?.user?.user_metadata?.name || '')
@@ -997,6 +999,7 @@ function MainDashboard({ session, onSignOut }) {
         onTabChange={setActiveTab}
         onNewTransaction={() => setModal({})}
         onOpenSettings={() => setSettingsModalOpen(true)}
+        onOpenFinance={() => setOpenFinanceModalOpen(true)}
         onOpenPrivacy={() => setPrivacyModalOpen(true)}
         onOpenCustomization={() => setCustomizationModalOpen(true)}
         unreadNewsCount={unreadNewsCount}
@@ -1114,6 +1117,7 @@ function MainDashboard({ session, onSignOut }) {
                     setPlanningSubTab(subTab || 'accounts')
                   }}
                   onNewTransfer={() => setModal({ type: 'transfer' })}
+                  onOpenFinance={() => setOpenFinanceModalOpen(true)}
                 />
 
                 {/* Charts Grid */}
@@ -1164,6 +1168,7 @@ function MainDashboard({ session, onSignOut }) {
                   onRemove={removeTransaction}
                   onRemoveAllMonth={removeAllMonthTransactions}
                   onAddNew={() => setModal({})}
+                  onOpenFinance={() => setOpenFinanceModalOpen(true)}
                   onDuplicate={(dup) => setModal(dup)}
                   onTogglePaid={handleTogglePaid}
                   onBulkDelete={handleBulkDelete}
@@ -1298,6 +1303,13 @@ function MainDashboard({ session, onSignOut }) {
               setUserName(newN)
             }
           }}
+        />
+      )}
+
+      {/* Open Finance (Pluggy) Modal */}
+      {openFinanceModalOpen && (
+        <OpenFinanceModal
+          onClose={() => setOpenFinanceModalOpen(false)}
         />
       )}
 

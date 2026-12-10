@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import {
   Bell,
   CircleHelp,
+  Landmark,
   LayoutDashboard,
   LogOut,
   Palette,
@@ -22,6 +23,7 @@ export function Header({
   onTabChange,
   onNewTransaction,
   onOpenSettings,
+  onOpenFinance,
   onOpenPrivacy,
   onOpenCustomization,
   unreadNewsCount = 0,
@@ -206,6 +208,17 @@ export function Header({
                   >
                     <Settings size={16} />
                     <span>Configurações da Conta</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setUserMenuOpen(false)
+                      onOpenFinance?.()
+                    }}
+                  >
+                    <Landmark size={16} />
+                    <span>Open Finance (Pluggy)</span>
                   </button>
                   <button
                     type="button"
