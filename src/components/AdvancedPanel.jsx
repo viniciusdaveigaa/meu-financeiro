@@ -703,7 +703,7 @@ export function AdvancedPanel({
                           {acc.card_type !== 'debit' && acc.closing_day && acc.due_day ? (
                             <small className="acc-dates-text">
                               Fecha dia {acc.closing_day} • Vence dia {acc.due_day}
-                              {Number(acc.credit_limit) > 0 ? ` • Limite: ${formatCurrency(acc.credit_limit)}` : ''}
+                              {Number(acc.credit_limit) > 0 ? ` • Limite: ${formatMoney(acc.credit_limit)}` : ''}
                             </small>
                           ) : acc.card_type !== 'debit' ? (
                             <small
