@@ -565,6 +565,7 @@ export function SavingsPanel({ userId, accounts = [] }) {
           }}
         >
           <div className="modal-sheet withdraw-savings-sheet" role="dialog" aria-modal="true">
+            <span className="sheet-handle" aria-hidden="true" />
             <header className="modal-head">
               <div>
                 <span className="eyebrow">Caixinha de Reserva</span>
@@ -574,10 +575,11 @@ export function SavingsPanel({ userId, accounts = [] }) {
               </div>
               <button
                 type="button"
-                className="icon-btn-close"
+                className="icon-btn-close modal-close-btn"
                 onClick={closeWithdrawModal}
                 disabled={isWithdrawing}
                 aria-label="Fechar modal"
+                title="Fechar"
               >
                 <X size={18} />
               </button>

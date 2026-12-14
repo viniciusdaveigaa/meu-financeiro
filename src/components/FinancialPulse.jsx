@@ -1,18 +1,43 @@
 import { CircleAlert, CircleCheck, Info, Lightbulb, ShieldCheck, TriangleAlert } from 'lucide-react'
-import { getMonthKey } from '../utils/formatters'
+import { diffDaysInclusive, getMonthKey, localISODate } from '../utils/formatters'
 import { getCategoryLabel } from '../constants/categories'
 import { Money } from './ui'
 
-export function FinancialPulse({ month, incomes, expenses, previousExpenses, budgets, expensesByCategory }) {
+export function FinancialPulse({ month, customRange = null, incomes, expenses, previousExpenses, budgets, expensesByCategory }) {
   const now = new Date()
+  const todayIso = localISODate(now)
   const currentMonth = getMonthKey(now)
+  const isCustom = Boolean(customRange?.from && customRange?.to)
+
   const [year, monthNumber] = month.split('-').map(Number)
   const daysInMonth = new Date(year, monthNumber, 0).getDate()
-  const elapsedDays = month < currentMonth ? daysInMonth : month === currentMonth ? now.getDate() : 0
-  const projectedExpenses = elapsedDays ? (expenses / elapsedDays) * daysInMonth : expenses
+
+  let totalDays = daysInMonth
+  let elapsedDays = month < currentMonth ? daysInMonth : month === currentMonth ? now.getDate() : 0
+  let remainingDays = month === currentMonth ? daysInMonth - now.getDate() + 1 : 0
+
+  if (isCustom) {
+    totalDays = diffDaysInclusive(customRange.from, customRange.to)
+    if (customRange.to < todayIso) {
+      elapsedDays = totalDays
+      remainingDays = 0
+    } else if (customRange.from > todayIso) {
+      elapsedDays = 0
+      remainingDays = 0
+    } else {
+      elapsedDays = diffDaysInclusive(customRange.from, todayIso)
+      remainingDays = diffDaysInclusive(todayIso, customRange.to)
+    }
+  }
+
+  const isActiveOngoing = isCustom
+    ? customRange.from <= todayIso && customRange.to >= todayIso
+    : month === currentMonth
+  const projectedExpenses = isCustom
+    ? (isActiveOngoing && elapsedDays > 0 ? (expenses / elapsedDays) * totalDays : expenses)
+    : elapsedDays ? (expenses / elapsedDays) * daysInMonth : expenses
   const savingsRate = incomes > 0 ? ((incomes - expenses) / incomes) * 100 : 0
   const dailyAverage = elapsedDays ? expenses / elapsedDays : 0
-  const remainingDays = month === currentMonth ? daysInMonth - now.getDate() + 1 : 0
   const dailyAllowance = remainingDays > 0 ? Math.max(incomes - expenses, 0) / remainingDays : null
 
   const budgetTotal = budgets.reduce((sum, budget) => sum + Number(budget.amount), 0)
@@ -31,12 +56,24 @@ export function FinancialPulse({ month, incomes, expenses, previousExpenses, bud
 
   const topCategory = Object.entries(expensesByCategory).sort((a, b) => b[1] - a[1])[0]
   const insights = []
-  if (month === currentMonth && incomes > 0 && projectedExpenses > incomes) insights.push({ tone: 'bad', text: 'No ritmo atual, as saídas devem superar as entradas até o fim do mês.' })
-  if (overBudgets.length) insights.push({ tone: 'bad', text: `${overBudgets.length} ${overBudgets.length === 1 ? 'orçamento estourado' : 'orçamentos estourados'}: ${overBudgets.map((item) => getCategoryLabel(item.category)).join(', ')}.` })
-  else if (budgets.length) insights.push({ tone: 'good', text: 'Todos os orçamentos estão dentro do limite.' })
+  if (isActiveOngoing && incomes > 0 && projectedExpenses > incomes) {
+    insights.push({
+      tone: 'bad',
+      text: isCustom
+        ? 'No ritmo atual, as saídas devem superar as entradas até o fim do período.'
+        : 'No ritmo atual, as saídas devem superar as entradas até o fim do mês.'
+    })
+  }
+  if (!isCustom && overBudgets.length) insights.push({ tone: 'bad', text: `${overBudgets.length} ${overBudgets.length === 1 ? 'orçamento estourado' : 'orçamentos estourados'}: ${overBudgets.map((item) => getCategoryLabel(item.category)).join(', ')}.` })
+  else if (!isCustom && budgets.length) insights.push({ tone: 'good', text: 'Todos os orçamentos estão dentro do limite.' })
   if (previousExpenses > 0 && expenses > 0) {
     const change = Math.round(((expenses - previousExpenses) / previousExpenses) * 100)
-    if (change !== 0) insights.push({ tone: change > 0 ? 'warn' : 'good', text: `Saídas ${Math.abs(change)}% ${change > 0 ? 'maiores' : 'menores'} que no mês anterior.` })
+    if (change !== 0) {
+      insights.push({
+        tone: change > 0 ? 'warn' : 'good',
+        text: `Saídas ${Math.abs(change)}% ${change > 0 ? 'maiores' : 'menores'} que no ${isCustom ? 'período anterior' : 'mês anterior'}.`
+      })
+    }
   }
   if (topCategory && topCategory[1] > 0 && expenses > 0) insights.push({ tone: 'neutral', text: `Maior gasto: ${getCategoryLabel(topCategory[0])}, com ${Math.round((topCategory[1] / expenses) * 100)}% das saídas.` })
   if (!insights.length) insights.push({ tone: 'neutral', text: 'Registre movimentações para receber dicas personalizadas.' })
@@ -68,9 +105,25 @@ export function FinancialPulse({ month, incomes, expenses, previousExpenses, bud
           <small>Gasto médio por dia</small>
         </div>
         <div>
-          <span>{month === currentMonth ? 'Projeção do mês' : month < currentMonth ? 'Fechamento' : 'Projeção'}</span>
-          <strong className={month === currentMonth && incomes > 0 && projectedExpenses > incomes ? 'neg' : ''}><Money value={projectedExpenses} /></strong>
-          <small>{month === currentMonth ? 'Saídas estimadas no ritmo atual' : 'Total de saídas do mês'}</small>
+          <span>
+            {isCustom
+              ? isActiveOngoing
+                ? 'Projeção do período'
+                : 'Total no período'
+              : month === currentMonth
+              ? 'Projeção do mês'
+              : month < currentMonth
+              ? 'Fechamento'
+              : 'Projeção'}
+          </span>
+          <strong className={isActiveOngoing && incomes > 0 && projectedExpenses > incomes ? 'neg' : ''}><Money value={projectedExpenses} /></strong>
+          <small>
+            {isActiveOngoing
+              ? 'Saídas estimadas no ritmo atual'
+              : isCustom
+              ? `Total de saídas em ${totalDays} ${totalDays === 1 ? 'dia' : 'dias'}`
+              : 'Total de saídas do mês'}
+          </small>
         </div>
         <div>
           <span>Uso do orçamento</span>
@@ -80,7 +133,7 @@ export function FinancialPulse({ month, incomes, expenses, previousExpenses, bud
         <div>
           <span>Pode gastar por dia</span>
           <strong>{dailyAllowance === null ? '—' : <Money value={dailyAllowance} />}</strong>
-          <small>{dailyAllowance === null ? 'Disponível no mês atual' : `Para fechar no zero em ${remainingDays} ${remainingDays === 1 ? 'dia' : 'dias'}`}</small>
+          <small>{dailyAllowance === null ? (isCustom ? 'Disponível em período ativo' : 'Disponível no mês atual') : `Para fechar no zero em ${remainingDays} ${remainingDays === 1 ? 'dia' : 'dias'}`}</small>
         </div>
       </div>
 

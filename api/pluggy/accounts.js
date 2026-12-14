@@ -1,10 +1,12 @@
 import {
   HttpError,
   assertItemOwnership,
+  classifyPluggyAccount,
   getPluggyAccounts,
   getPluggyItem,
   getQuery,
   handleApiError,
+  isPluggyAccountSupported,
   isValidItemId,
   requireSupabaseUser,
   sendJson
@@ -43,20 +45,21 @@ export default async function handler(req, res) {
     assertItemOwnership(item, user.id)
 
     const supported = pluggyAccounts
-      .filter((acc) => {
-        const t = String(acc?.type || '').toUpperCase()
-        return t === 'BANK' || t === 'CREDIT'
-      })
+      .filter((acc) => isPluggyAccountSupported(acc))
       .map((acc) => {
         const extId = String(acc.id)
+        const classification = classifyPluggyAccount(acc)
         const linked = (localAccounts || []).find(
           (l) => l.external_source === 'pluggy' && l.external_id === extId
         )
+        const rawNumber = String(acc.number || acc.bankData?.transferNumber || '').replace(/[^a-zA-Z0-9]/g, '')
         return {
           id: extId,
           name: String(acc.marketingName || acc.name || 'Conta Open Finance').trim(),
-          type: String(acc.type || '').toUpperCase() === 'CREDIT' ? 'credit' : 'bank',
+          type: classification.remoteType,
           subtype: acc.subtype || null,
+          subtypeLabel: classification.subtypeLabel,
+          last4: rawNumber.length >= 2 ? rawNumber.slice(-4) : null,
           balance: Number(acc.balance) || 0,
           creditLimit: Number(acc.creditData?.creditLimit) || null,
           availableCreditLimit:

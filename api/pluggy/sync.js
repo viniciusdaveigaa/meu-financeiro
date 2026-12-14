@@ -1,36 +1,44 @@
 import {
   HttpError,
+  addDaysIso,
   assertItemOwnership,
   buildLocalAccountDraft,
+  classifyPluggyAccount,
+  daysAgoBrazilIso,
   getPluggyAccounts,
   getPluggyCreditCardBills,
   getPluggyInvestments,
   getPluggyItem,
   getPluggyTransactions,
   handleApiError,
+  inferClosingDayFromBillsAndTransactions,
   isBalanceColumnMissingError,
   isMeuPluggyConnector,
+  isParentColumnMissingError,
+  isPluggyAccountSupported,
   isProbableManualDuplicate,
   isValidItemId,
   mapPluggyTransaction,
   readJsonBody,
   requireSupabaseUser,
   sendJson,
+  todayBrazilIso,
   triggerPluggyItemRefresh
 } from '../_lib/pluggy.js'
 
 const INSERT_BATCH_SIZE = 100
 const UPDATE_CONCURRENCY = 20
 
-function isoDaysAgo(days) {
-  const dt = new Date()
-  dt.setUTCDate(dt.getUTCDate() - days)
-  return dt.toISOString().slice(0, 10)
-}
-
-function stripBalanceColumns(obj) {
-  const { external_balance, external_available_limit, ...rest } = obj
-  return rest
+function stripOptionalColumns(obj, { stripBalance = false, stripParent = false } = {}) {
+  const next = { ...obj }
+  if (stripBalance) {
+    delete next.external_balance
+    delete next.external_available_limit
+  }
+  if (stripParent) {
+    delete next.parent_account_id
+  }
+  return next
 }
 
 async function resolveOrCreateLocalAccount({
@@ -38,12 +46,24 @@ async function resolveOrCreateLocalAccount({
   userId,
   existingAccounts,
   pluggyAccount,
+  siblingAccounts,
   connectorName,
   mappedAccountId,
+  parentAccountId,
   nowIso
 }) {
   const externalId = String(pluggyAccount.id)
-  const draft = buildLocalAccountDraft({ pluggyAccount, connectorName, userId, nowIso })
+  const classification = classifyPluggyAccount(pluggyAccount)
+  const draft = buildLocalAccountDraft({
+    pluggyAccount,
+    connectorName,
+    userId,
+    nowIso,
+    siblingAccounts
+  })
+  if (draft.kind === 'card' && parentAccountId) {
+    draft.parent_account_id = parentAccountId
+  }
 
   let matched = null
   if (mappedAccountId) {
@@ -67,6 +87,8 @@ async function resolveOrCreateLocalAccount({
     previousLinked.external_id = null
   }
 
+  let balanceMigrationRecommended = false
+
   if (matched) {
     const updates = {
       external_source: 'pluggy',
@@ -78,13 +100,31 @@ async function resolveOrCreateLocalAccount({
     if (draft.kind === 'card' && draft.credit_limit) {
       updates.credit_limit = draft.credit_limit
     }
-    if (draft.kind === 'card' && draft.closing_day) {
+    if (draft.kind === 'card' && draft.closing_day && !matched.closing_day) {
       updates.closing_day = draft.closing_day
     }
-    if (draft.kind === 'card' && draft.due_day) {
+    if (draft.kind === 'card' && draft.due_day && !matched.due_day) {
       updates.due_day = draft.due_day
     }
+    if (draft.kind === 'card' && parentAccountId && !matched.parent_account_id && matched.id !== parentAccountId) {
+      updates.parent_account_id = parentAccountId
+    }
+    // Se esta conta é poupança e tem nome exatamente igual a uma conta corrente já sincronizada, diferencia automaticamente
+    if (
+      classification.isSavings &&
+      draft.name !== matched.name &&
+      existingAccounts.some(
+        (other) =>
+          other.id !== matched.id &&
+          other.external_source === 'pluggy' &&
+          other.name === matched.name
+      )
+    ) {
+      updates.name = draft.name
+    }
 
+    let stripBalance = false
+    let stripParent = false
     let res = await supabase
       .from('accounts')
       .update(updates)
@@ -92,33 +132,49 @@ async function resolveOrCreateLocalAccount({
       .select()
       .single()
 
-    let balanceMigrationRecommended = false
-    if (isBalanceColumnMissingError(res.error)) {
-      balanceMigrationRecommended = true
+    for (let attempt = 0; attempt < 2 && res.error; attempt += 1) {
+      if (isBalanceColumnMissingError(res.error)) {
+        balanceMigrationRecommended = true
+        stripBalance = true
+      } else if (isParentColumnMissingError(res.error)) {
+        stripParent = true
+      } else {
+        break
+      }
       res = await supabase
         .from('accounts')
-        .update(stripBalanceColumns(updates))
+        .update(stripOptionalColumns(updates, { stripBalance, stripParent }))
         .eq('id', matched.id)
         .select()
         .single()
     }
 
     if (res.error) throw res.error
+    const idx = existingAccounts.findIndex((a) => a.id === matched.id)
+    if (idx !== -1) existingAccounts[idx] = res.data
     return { account: res.data, created: false, balanceMigrationRecommended }
   }
 
+  let stripBalance = false
+  let stripParent = false
   let res = await supabase
     .from('accounts')
     .insert(draft)
     .select()
     .single()
 
-  let balanceMigrationRecommended = false
-  if (isBalanceColumnMissingError(res.error)) {
-    balanceMigrationRecommended = true
+  for (let attempt = 0; attempt < 2 && res.error; attempt += 1) {
+    if (isBalanceColumnMissingError(res.error)) {
+      balanceMigrationRecommended = true
+      stripBalance = true
+    } else if (isParentColumnMissingError(res.error)) {
+      stripParent = true
+    } else {
+      break
+    }
     res = await supabase
       .from('accounts')
-      .insert(stripBalanceColumns(draft))
+      .insert(stripOptionalColumns(draft, { stripBalance, stripParent }))
       .select()
       .single()
   }
@@ -226,8 +282,10 @@ export default async function handler(req, res) {
 
     const itemStatus = String(item?.status || 'UPDATED').toUpperCase()
     const nowIso = new Date().toISOString()
-    const dateFrom = isoDaysAgo(days)
-    const dateTo = nowIso.slice(0, 10)
+    const dateFrom = daysAgoBrazilIso(days)
+    const dateTo = todayBrazilIso()
+    // Margem de +1 dia na query à Pluggy para não perder compras feitas no Brasil após 21h BRT (dia seguinte em UTC)
+    const pluggyQueryDateTo = addDaysIso(dateTo, 1) || dateTo
 
     const { error: upsertConnErr } = await supabase
       .from('pluggy_connections')
@@ -268,50 +326,110 @@ export default async function handler(req, res) {
     if (localAccountsRes.error) throw localAccountsRes.error
     const existingAccounts = [...(localAccountsRes.data || [])]
 
-    const supportedAccounts = pluggyAccounts.filter((acc) => {
-      const t = String(acc?.type || '').toUpperCase()
-      return (t === 'BANK' || t === 'CREDIT') && (!onlyAccountIds || onlyAccountIds.has(String(acc.id)))
-    })
+    const supportedAccounts = pluggyAccounts
+      .filter((acc) => {
+        return isPluggyAccountSupported(acc) && (!onlyAccountIds || onlyAccountIds.has(String(acc.id)))
+      })
+      .sort((a, b) => {
+        // Resolve contas bancárias (principalmente conta corrente) ANTES dos cartões
+        // para poder vincular automaticamente `parent_account_id` dos cartões ao banco correspondente
+        const ca = classifyPluggyAccount(a)
+        const cb = classifyPluggyAccount(b)
+        const wa = ca.kind === 'account' ? (ca.isSavings ? 1 : 0) : 2
+        const wb = cb.kind === 'account' ? (cb.isSavings ? 1 : 0) : 2
+        return wa - wb
+      })
 
     // Resolve contas locais sequencialmente para evitar colisão de remapeamento
     const resolvedPairs = []
     let createdAccountsCount = 0
     let balanceMigrationRecommended = false
+    let primaryCheckingLocalId = null
 
     for (const pluggyAccount of supportedAccounts) {
       const extAccountId = String(pluggyAccount.id)
+      const classification = classifyPluggyAccount(pluggyAccount)
       const resolved = await resolveOrCreateLocalAccount({
         supabase,
         userId: user.id,
         existingAccounts,
         pluggyAccount,
+        siblingAccounts: supportedAccounts,
         connectorName,
         mappedAccountId: accountMapping[extAccountId],
+        parentAccountId: classification.kind === 'card' ? primaryCheckingLocalId : null,
         nowIso
       })
+      if (classification.kind === 'account' && !classification.isSavings && !primaryCheckingLocalId) {
+        primaryCheckingLocalId = resolved.account.id
+      } else if (classification.kind === 'account' && !primaryCheckingLocalId) {
+        primaryCheckingLocalId = resolved.account.id
+      }
       if (resolved.created) createdAccountsCount += 1
       if (resolved.balanceMigrationRecommended) balanceMigrationRecommended = true
-      resolvedPairs.push({ pluggyAccount, localAccount: resolved.account, created: resolved.created })
+      resolvedPairs.push({
+        pluggyAccount,
+        classification,
+        localAccount: resolved.account,
+        created: resolved.created
+      })
     }
 
     // Busca transações e faturas de todas as contas em paralelo para acelerar o sync
     const fetchedPerAccount = await Promise.all(
       resolvedPairs.map(async (pair) => {
         const extAccountId = String(pair.pluggyAccount.id)
-        const isCredit = String(pair.pluggyAccount.type || '').toUpperCase() === 'CREDIT'
+        const isCredit = pair.classification.isCredit
         const [rawTransactions, billInfo] = await Promise.all([
-          getPluggyTransactions(extAccountId, { dateFrom, dateTo, credentials }),
+          getPluggyTransactions(extAccountId, { dateFrom, dateTo: pluggyQueryDateTo, credentials }),
           isCredit
             ? getPluggyCreditCardBills(extAccountId, credentials)
-            : Promise.resolve({ billMonthMap: new Map(), inferredClosingDay: null })
+            : Promise.resolve({
+                billMonthMap: new Map(),
+                bills: [],
+                inferredClosingDay: null,
+                inferredDueDay: null
+              })
         ])
+
+        const closingFromTx = isCredit && !billInfo.inferredClosingDay && !pair.localAccount.closing_day
+          ? inferClosingDayFromBillsAndTransactions(billInfo.bills, rawTransactions)
+          : null
+        const resolvedClosingDay = billInfo.inferredClosingDay || closingFromTx || null
+        const resolvedDueDay = billInfo.inferredDueDay || null
+
+        // Persiste dia de fechamento/vencimento inferido das faturas quando estiver ausente na conta local
+        let updatedLocalAccount = pair.localAccount
+        if (isCredit) {
+          const datePatch = {}
+          if (!pair.localAccount.closing_day && resolvedClosingDay) {
+            datePatch.closing_day = resolvedClosingDay
+          }
+          if (!pair.localAccount.due_day && resolvedDueDay) {
+            datePatch.due_day = resolvedDueDay
+          }
+          if (Object.keys(datePatch).length > 0) {
+            const { data: patchedAcc } = await supabase
+              .from('accounts')
+              .update(datePatch)
+              .eq('id', pair.localAccount.id)
+              .select()
+              .single()
+            if (patchedAcc) {
+              updatedLocalAccount = patchedAcc
+            }
+          }
+        }
+
         return {
           ...pair,
+          localAccount: updatedLocalAccount,
           extAccountId,
           isCredit,
           rawTransactions,
           billMonthMap: billInfo.billMonthMap,
-          inferredClosingDay: billInfo.inferredClosingDay
+          inferredClosingDay: resolvedClosingDay,
+          inferredDueDay: resolvedDueDay
         }
       })
     )
@@ -328,13 +446,15 @@ export default async function handler(req, res) {
     for (const entry of fetchedPerAccount) {
       const {
         pluggyAccount,
+        classification,
         localAccount,
         created,
         extAccountId,
         isCredit,
         rawTransactions,
         billMonthMap,
-        inferredClosingDay
+        inferredClosingDay,
+        inferredDueDay
       } = entry
       const rowsToInsert = []
       const rowsToReclassify = []
@@ -358,20 +478,24 @@ export default async function handler(req, res) {
               pluggyAccount,
               userId: user.id,
               billMonthMap,
-              inferredClosingDay
+              inferredClosingDay,
+              inferredDueDay
             })
             if (mapped) {
               seenInSync.add(extTxId)
               rowsToReclassify.push({
                 id: existingRowId,
                 patch: {
+                  date: mapped.date,
                   description: mapped.description,
                   category: mapped.category,
                   payment_method: mapped.payment_method,
                   affects_balance: mapped.affects_balance,
                   is_invoice_payment: mapped.is_invoice_payment,
                   invoice_month: mapped.invoice_month,
-                  is_paid: mapped.is_paid
+                  is_paid: mapped.is_paid,
+                  installment_number: mapped.installment_number,
+                  installment_total: mapped.installment_total
                 }
               })
               continue
@@ -387,7 +511,8 @@ export default async function handler(req, res) {
           pluggyAccount,
           userId: user.id,
           billMonthMap,
-          inferredClosingDay
+          inferredClosingDay,
+          inferredDueDay
         })
         if (!mapped) continue
 
@@ -450,7 +575,8 @@ export default async function handler(req, res) {
         pluggyAccountId: extAccountId,
         localAccountId: localAccount.id,
         name: localAccount.name,
-        type: isCredit ? 'credit' : 'bank',
+        type: classification.remoteType,
+        subtypeLabel: classification.subtypeLabel,
         balance: Number(pluggyAccount.balance) || 0,
         creditLimit: Number(pluggyAccount.creditData?.creditLimit) || null,
         availableCreditLimit:

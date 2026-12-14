@@ -7,7 +7,7 @@ const RADIUS = 70
 const STROKE = 18
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 
-export function CategoryBreakdown({ grouped, budgets = [], onSelectCategory }) {
+export function CategoryBreakdown({ grouped, budgets = [], customRange = null, onSelectCategory }) {
   const { getMeta } = useCategories()
   const [active, setActive] = useState(null)
   const [viewMode, setViewMode] = useState('donut') // 'donut' | 'bars'
@@ -76,7 +76,7 @@ export function CategoryBreakdown({ grouped, budgets = [], onSelectCategory }) {
       {sorted.length === 0 ? (
         <div className="empty-state compact">
           <span className="empty-icon"><ChartPie size={22} /></span>
-          <p>Nenhuma saída registrada neste mês.</p>
+          <p>{customRange ? 'Nenhuma saída registrada neste período.' : 'Nenhuma saída registrada neste mês.'}</p>
         </div>
       ) : (
         <div className={`donut-layout ${viewMode === 'bars' ? 'mode-bars-only' : ''}`}>

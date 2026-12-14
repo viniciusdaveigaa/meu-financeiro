@@ -350,6 +350,7 @@ export function CsvImportModal({ accounts = [], entries = [], onClose, onImportS
       }}
     >
       <div className="modal-sheet csv-import-sheet" role="dialog" aria-modal="true">
+        <span className="sheet-handle" aria-hidden="true" />
         <header className="modal-head">
           <div className="import-title-group">
             <span className="import-icon-badge">
@@ -366,9 +367,10 @@ export function CsvImportModal({ accounts = [], entries = [], onClose, onImportS
           </div>
           <button
             type="button"
-            className="icon-btn-close"
+            className="icon-btn-close modal-close-btn"
             onClick={onClose}
             aria-label="Fechar"
+            title="Fechar"
             disabled={loading}
           >
             <X size={18} />

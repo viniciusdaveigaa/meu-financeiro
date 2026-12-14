@@ -343,10 +343,12 @@ export function parseCsvText(rawText) {
 export function generatePdfReport({
   entries = [],
   month = '',
+  periodLabel = '',
   accounts = [],
   filterLabel = 'Extrato Completo'
 }) {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
+  const resolvedPeriodLabel = periodLabel || formatMonthName(month) || 'Período Atual'
   const accountMap = Object.fromEntries((accounts || []).map((acc) => [acc.id, acc.name]))
 
   // Métricas
@@ -392,7 +394,7 @@ export function generatePdfReport({
     doc.setTextColor(148, 163, 184)
     const nowStr = new Date().toLocaleDateString('pt-BR') + ' às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
     doc.text(`Emitido em: ${nowStr}`, 196, y + 6, { align: 'right' })
-    doc.text(`Referência: ${formatMonthName(month) || 'Período Atual'}`, 196, y + 12, { align: 'right' })
+    doc.text(`Referência: ${resolvedPeriodLabel}`, 196, y + 12, { align: 'right' })
 
     y += 20
     doc.setDrawColor(226, 232, 240)
@@ -523,7 +525,7 @@ export function generatePdfReport({
       doc.setFont('helvetica', 'bold')
       doc.setFontSize(9)
       doc.setTextColor(100, 116, 139)
-      doc.text(`Saldo Claro — Extrato (continuação) • ${formatMonthName(month)}`, 14, y - 4)
+      doc.text(`Saldo Claro — Extrato (continuação) • ${resolvedPeriodLabel}`, 14, y - 4)
       y = drawTableHeader(y)
     }
 

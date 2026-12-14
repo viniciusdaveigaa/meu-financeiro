@@ -81,9 +81,10 @@ export function NewsPopup({
             )}
             <button
               type="button"
-              className="btn-close-subtle"
+              className="btn-close-subtle modal-close-btn"
               onClick={onClose}
               aria-label="Fechar painel de novidades"
+              title="Fechar"
             >
               <X size={18} />
             </button>

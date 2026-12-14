@@ -4,23 +4,42 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding: 22px 24px 0;
+}
+
+.of-modal-head {
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border-light, rgba(16, 56, 47, 0.08));
+  flex-shrink: 0;
 }
 
 .of-title-group {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.of-title-text {
+  min-width: 0;
+  flex: 1;
 }
 
 .of-title-group h3 {
   margin: 0;
-  font-size: 1.08rem;
+  font-size: 1.06rem;
+  line-height: 1.25;
   color: var(--text-main);
 }
 
 .of-title-group p {
-  margin: 2px 0 0;
-  font-size: 0.84rem;
+  margin: 3px 0 0;
+  font-size: 0.83rem;
+  line-height: 1.38;
   color: var(--text-muted);
 }
 
@@ -37,11 +56,14 @@
 }
 
 .of-modal-body {
-  padding: 18px 22px 22px;
+  padding: 16px 2px 22px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: 0;
+  flex: 1;
 }
 
 .of-tip-card {
@@ -507,9 +529,56 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
+  .of-modal-sheet {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(92dvh - env(safe-area-inset-top, 0px));
+    padding: 12px 16px 0;
+    border-radius: 20px 20px 0 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+  }
+
+  .of-modal-head {
+    padding-bottom: 12px;
+    gap: 10px;
+  }
+
+  .of-icon-badge {
+    width: 36px;
+    height: 36px;
+  }
+
+  .of-title-group h3 {
+    font-size: 0.98rem;
+  }
+
+  .of-title-group p {
+    font-size: 0.76rem;
+  }
+
   .of-modal-body {
-    padding: 14px 16px 18px;
+    padding: 14px 0 calc(20px + env(safe-area-inset-bottom, 12px));
+    gap: 12px;
+  }
+
+  .of-controls-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .of-field {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .of-field select,
+  .of-manual-form input,
+  .of-mapping-row select {
+    font-size: 16px;
+    min-height: 42px;
   }
 
   .of-primary-actions,
@@ -522,14 +591,41 @@
   .of-manual-form .btn {
     width: 100%;
     justify-content: center;
+    min-height: 42px;
+  }
+
+  .of-connection-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .of-connection-actions {
     width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .of-connection-actions .btn {
+    min-height: 36px;
   }
 
   .of-connection-actions .btn:first-child {
-    flex: 1;
+    flex: 1 1 100%;
     justify-content: center;
+  }
+
+  .of-mapping-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .of-mapping-row select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .of-result-accounts li {
+    flex-wrap: wrap;
   }
 }

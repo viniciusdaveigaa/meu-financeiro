@@ -127,6 +127,59 @@ export function formatDateLabel(isoDate) {
   return `${day}/${month}/${year}`
 }
 
+export function formatShortDateLabel(isoDate, includeYear = false) {
+  if (!isoDate) return ''
+  const [year, month, day] = isoDate.split('-')
+  if (!year || !month || !day) return isoDate
+  return includeYear ? `${day}/${month}/${year.slice(-2)}` : `${day}/${month}`
+}
+
+export function shiftIsoDate(isoDate, deltaDays) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return localISODate()
+  const dt = new Date(`${isoDate}T12:00:00Z`)
+  dt.setUTCDate(dt.getUTCDate() + deltaDays)
+  return dt.toISOString().slice(0, 10)
+}
+
+export function diffDaysInclusive(fromIso, toIso) {
+  if (!fromIso || !toIso) return 1
+  const a = new Date(`${fromIso}T12:00:00Z`)
+  const b = new Date(`${toIso}T12:00:00Z`)
+  const diff = Math.round((b.getTime() - a.getTime()) / (24 * 60 * 60 * 1000))
+  return Math.max(1, diff + 1)
+}
+
+export function shiftCustomRange(range, direction = 1) {
+  if (!range?.from || !range?.to) return range
+  const span = diffDaysInclusive(range.from, range.to)
+  const delta = span * (direction >= 0 ? 1 : -1)
+  return {
+    from: shiftIsoDate(range.from, delta),
+    to: shiftIsoDate(range.to, delta)
+  }
+}
+
+export function getPreviousCustomRange(range) {
+  if (!range?.from || !range?.to) return null
+  const span = diffDaysInclusive(range.from, range.to)
+  return {
+    from: shiftIsoDate(range.from, -span),
+    to: shiftIsoDate(range.from, -1)
+  }
+}
+
+export function formatCustomRangeLabel(fromIso, toIso, { compact = false } = {}) {
+  if (!fromIso || !toIso) return ''
+  if (fromIso === toIso) return formatDateLabel(fromIso)
+  const sameYear = fromIso.slice(0, 4) === toIso.slice(0, 4)
+  if (compact) {
+    return sameYear
+      ? `${formatShortDateLabel(fromIso)} – ${formatShortDateLabel(toIso, true)}`
+      : `${formatShortDateLabel(fromIso, true)} – ${formatShortDateLabel(toIso, true)}`
+  }
+  return `${formatDateLabel(fromIso)} a ${formatDateLabel(toIso)}`
+}
+
 export function formatAmountInput(value) {
   const digits = String(value ?? '').replace(/\D/g, '')
   if (!digits) return ''
@@ -299,4 +352,42 @@ export function setInvoicePaidStatus(userId = 'default', cardId, monthKey, isPai
   } catch {
     return {}
   }
+}
+
+// Persistência local complementar para vínculo Cartão -> Conta Bancária (parent_account_id)
+const ACCOUNT_PARENT_PREFIX = 'sc_account_parents'
+export function getSavedAccountParents(userId = 'default') {
+  try {
+    const raw = localStorage.getItem(`${ACCOUNT_PARENT_PREFIX}_${userId}`)
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
+}
+
+export function saveAccountParentLocal(userId = 'default', accountId, parentAccountId) {
+  if (!accountId) return
+  try {
+    const current = getSavedAccountParents(userId)
+    if (parentAccountId && parentAccountId !== accountId) {
+      current[accountId] = parentAccountId
+    } else {
+      delete current[accountId]
+    }
+    localStorage.setItem(`${ACCOUNT_PARENT_PREFIX}_${userId}`, JSON.stringify(current))
+  } catch {}
+}
+
+export function removeAccountParentLocal(userId = 'default', accountId) {
+  if (!accountId) return
+  try {
+    const current = getSavedAccountParents(userId)
+    delete current[accountId]
+    for (const [childId, parentId] of Object.entries(current)) {
+      if (parentId === accountId) {
+        delete current[childId]
+      }
+    }
+    localStorage.setItem(`${ACCOUNT_PARENT_PREFIX}_${userId}`, JSON.stringify(current))
+  } catch {}
 }

@@ -11,7 +11,7 @@ import {
   X
 } from 'lucide-react'
 import { exportToCsv, generatePdfReport } from '../utils/exportImport'
-import { formatMoney, formatMonthName, formatDateLabel, isNeutralEntry } from '../utils/formatters'
+import { formatMoney, formatMonthName, formatCustomRangeLabel, formatDateLabel, isNeutralEntry } from '../utils/formatters'
 import { getCategoryLabel } from '../constants/categories'
 import { useAppDialog } from './Dialog'
 import { Money } from './ui'
@@ -19,11 +19,20 @@ import { Money } from './ui'
 export function ReportModal({
   entries = [],
   month = '',
+  customRange = null,
   accounts = [],
   onClose
 }) {
   const dialog = useAppDialog()
   const [downloading, setDownloading] = useState(false)
+
+  const isCustomRange = Boolean(customRange?.from && customRange?.to)
+  const periodLabel = isCustomRange
+    ? formatCustomRangeLabel(customRange.from, customRange.to)
+    : formatMonthName(month) || 'Período atual'
+  const periodFileSlug = isCustomRange
+    ? `${customRange.from}_a_${customRange.to}`
+    : month || 'saldo-claro'
 
   const accountMap = Object.fromEntries((accounts || []).map((acc) => [acc.id, acc.name]))
 
@@ -48,8 +57,7 @@ export function ReportModal({
     .slice(0, 5)
 
   const handleDownloadPdf = async () => {
-    const filename = `relatorio-extrato-${month || 'saldo-claro'}.pdf`
-    const periodLabel = formatMonthName(month) || 'Período atual'
+    const filename = `relatorio-extrato-${periodFileSlug}.pdf`
     const confirmed = await dialog.confirmDownload({
       title: 'Baixar Relatório em PDF',
       message: 'Confirme o download do relatório financeiro oficial do período:',
@@ -72,7 +80,8 @@ export function ReportModal({
     try {
       generatePdfReport({
         entries,
-        month,
+        month: periodFileSlug,
+        periodLabel,
         accounts
       })
     } finally {
@@ -85,8 +94,7 @@ export function ReportModal({
   }
 
   const handleExportCsv = async () => {
-    const filename = `extrato-saldo-claro-${month || 'completo'}.csv`
-    const periodLabel = formatMonthName(month) || 'Período selecionado'
+    const filename = `extrato-saldo-claro-${periodFileSlug}.csv`
     const confirmed = await dialog.confirmDownload({
       title: 'Exportar Extrato em Planilha CSV',
       message: 'Confirme a exportação dos dados do extrato para arquivo CSV:',
@@ -107,7 +115,7 @@ export function ReportModal({
 
     exportToCsv({
       entries,
-      month,
+      month: periodFileSlug,
       accounts
     })
   }
@@ -120,15 +128,16 @@ export function ReportModal({
       }}
     >
       <div className="modal-sheet report-modal-sheet" role="dialog" aria-modal="true">
+        <span className="sheet-handle" aria-hidden="true" />
         <header className="modal-head">
           <div className="report-title-group">
             <span className="report-icon-badge">
               <FileText size={20} />
             </span>
-            <div>
-              <h3>Relatório Financeiro do Mês</h3>
+            <div className="report-title-text">
+              <h3>{isCustomRange ? 'Relatório Financeiro do Período' : 'Relatório Financeiro do Mês'}</h3>
               <p>
-                Período: <strong>{formatMonthName(month) || 'Mês selecionado'}</strong> •{' '}
+                Período: <strong>{periodLabel}</strong> •{' '}
                 {entries.length} {entries.length === 1 ? 'lançamento' : 'lançamentos'}
               </p>
             </div>
@@ -137,7 +146,7 @@ export function ReportModal({
           <div className="report-head-actions">
             <button
               type="button"
-              className="btn btn-primary btn-sm"
+              className="btn btn-primary btn-sm hide-mobile"
               onClick={handleDownloadPdf}
               disabled={downloading}
               title="Baixar arquivo PDF formatado"
@@ -165,9 +174,10 @@ export function ReportModal({
             </button>
             <button
               type="button"
-              className="icon-btn-close"
+              className="icon-btn-close modal-close-btn"
               onClick={onClose}
               aria-label="Fechar"
+              title="Fechar"
             >
               <X size={18} />
             </button>
@@ -179,10 +189,12 @@ export function ReportModal({
           <div className="report-document-header">
             <div className="report-brand">
               <span className="report-brand-title">SALDO CLARO</span>
-              <span className="report-brand-sub">Relatório Financeiro Mensal</span>
+              <span className="report-brand-sub">
+                {isCustomRange ? 'Relatório Financeiro Personalizado' : 'Relatório Financeiro Mensal'}
+              </span>
             </div>
             <div className="report-meta-info">
-              <span><strong>Mês:</strong> {formatMonthName(month)}</span>
+              <span><strong>Período:</strong> {periodLabel}</span>
               <span><strong>Emissão:</strong> {new Date().toLocaleDateString('pt-BR')} às {new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
             </div>
           </div>

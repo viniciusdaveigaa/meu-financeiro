@@ -329,7 +329,7 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
 
   const handleReclassify = async (conn) => {
     const confirmed = await dialog.confirm(
-      `Reclassificar os lançamentos já importados de "${conn.connector_name}" nos últimos ${days} dias? Isso corrige transferências de terceiros, neutraliza Aplicação/Resgate RDB e reservas internas, limpa o separador "|" nas descrições e recalcula o mês da fatura do cartão.`,
+      `Reclassificar os lançamentos já importados de "${conn.connector_name}" nos últimos ${days} dias? Isso corrige datas no fuso do Brasil, transferências de terceiros, neutraliza Aplicação/Resgate RDB e reservas internas, limpa o separador "|" nas descrições e recalcula o mês e fechamento da fatura do cartão.`,
       {
         title: 'Reclassificar lançamentos sincronizados?',
         confirmLabel: 'Reclassificar agora'
@@ -380,21 +380,23 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
         }}
       >
         <div className="modal-sheet of-modal-sheet" role="dialog" aria-modal="true" aria-labelledby="of-modal-title">
-          <header className="modal-head">
+          <span className="sheet-handle" aria-hidden="true" />
+          <header className="modal-head of-modal-head">
             <div className="of-title-group">
               <span className="of-icon-badge">
                 <Landmark size={20} />
               </span>
-              <div>
+              <div className="of-title-text">
                 <h3 id="of-modal-title">Open Finance (Pluggy)</h3>
                 <p>Sincronize conta corrente, cartão de crédito e acompanhe investimentos sem duplicar lançamentos.</p>
               </div>
             </div>
             <button
               type="button"
-              className="icon-btn-close"
+              className="icon-btn-close modal-close-btn"
               onClick={onClose}
               aria-label="Fechar"
+              title="Fechar"
               disabled={isBusy}
             >
               <X size={18} />
@@ -749,21 +751,33 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                               <>
                                 <small className="of-mapping-hint">
                                   Escolha uma conta/cartão já cadastrado para evitar duplicar, ou deixe em &ldquo;Criar automaticamente&rdquo;.
+                                  No Open Finance Brasil, compras no cartão de débito vêm integradas na Conta Corrente do banco.
                                 </small>
                                 <div className="of-mapping-list">
                                   {remoteAccounts.map((remote) => {
                                     const compatibleAccounts = accounts.filter((a) =>
                                       remote.type === 'credit'
                                         ? a.kind === 'card' && a.card_type !== 'debit'
+                                        : remote.type === 'debit'
+                                        ? a.kind === 'card' && a.card_type === 'debit'
                                         : a.kind !== 'card' || a.card_type === 'debit'
                                     )
+                                    const typeCaption =
+                                      remote.subtypeLabel ||
+                                      (remote.type === 'credit'
+                                        ? 'Cartão de crédito'
+                                        : remote.type === 'debit'
+                                        ? 'Cartão de débito'
+                                        : 'Conta bancária')
                                     return (
                                       <label key={remote.id} className="of-mapping-row">
                                         <span className="of-mapping-source">
-                                          <strong>{remote.name}</strong>
+                                          <strong>
+                                            {remote.name}
+                                            {remote.last4 ? ` (••${remote.last4})` : ''}
+                                          </strong>
                                           <small>
-                                            {remote.type === 'credit' ? 'Cartão de crédito' : 'Conta bancária'} •{' '}
-                                            {formatMoney(remote.balance)}
+                                            {typeCaption} • {formatMoney(remote.balance)}
                                           </small>
                                         </span>
                                         <select
@@ -819,6 +833,7 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
 
             <p className="of-footnote">
               Pagamentos de fatura são marcados como transferência neutra para evitar dupla contagem com as compras do cartão.
+              Compras no débito do banco entram na Conta Corrente e aparecem junto com o cartão de crédito ao filtrar pelo banco completo.
               Se você editar a categoria de um lançamento sincronizado, novas sincronizações preservam sua alteração.
             </p>
           </div>

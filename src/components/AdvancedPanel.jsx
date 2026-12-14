@@ -23,8 +23,11 @@ import {
   dateInMonth,
   formatAmountInput,
   formatMoney,
+  getSavedAccountParents,
   getSavedCardLimits,
   inputToAmount,
+  removeAccountParentLocal,
+  saveAccountParentLocal,
   saveCardLimitLocal
 } from '../utils/formatters'
 import { getCategoryLabel } from '../constants/categories'
@@ -58,6 +61,7 @@ export function AdvancedPanel({
   const [closingDay, setClosingDay] = useState('')
   const [dueDay, setDueDay] = useState('')
   const [creditLimit, setCreditLimit] = useState('')
+  const [parentAccountId, setParentAccountId] = useState('')
   const [logo, setLogo] = useState('')
   const [ready, setReady] = useState(true)
   const [addingAccount, setAddingAccount] = useState(false)
@@ -105,10 +109,12 @@ export function AdvancedPanel({
       setReady(true)
       const localLogos = getSavedAccountLogos(currentUserId)
       const localLimits = getSavedCardLimits(currentUserId)
+      const localParents = getSavedAccountParents(currentUserId)
       const accountsWithLogos = (accountResult.data || []).map((acc) => ({
         ...acc,
         logo: acc.logo || localLogos[acc.id] || resolveBankLogo('', acc.name, acc.kind).id,
-        credit_limit: acc.credit_limit || localLimits[acc.id] || null
+        credit_limit: acc.credit_limit || localLimits[acc.id] || null,
+        parent_account_id: acc.parent_account_id || localParents[acc.id] || null
       }))
       setAccounts(accountsWithLogos)
       setRecurring(recurringResult.data || [])
@@ -210,6 +216,39 @@ export function AdvancedPanel({
     run()
   }, [recurring, month])
 
+  const mutateAccountResilient = async (operation, rawPayload, accountId = null) => {
+    const candidate = { ...rawPayload }
+    const optionalCols = ['parent_account_id', 'credit_limit', 'closing_day', 'due_day', 'card_type']
+
+    for (let attempt = 0; attempt <= optionalCols.length; attempt += 1) {
+      const res =
+        operation === 'insert'
+          ? await supabase.from('accounts').insert(candidate).select()
+          : await supabase.from('accounts').update(candidate).eq('id', accountId).select()
+
+      if (!res.error) return res
+
+      const msg = String(res.error.message || '').toLowerCase()
+      const missingCol = optionalCols.find((col) => Object.prototype.hasOwnProperty.call(candidate, col) && msg.includes(col))
+      if (missingCol) {
+        delete candidate[missingCol]
+        continue
+      }
+
+      // Fallback defensivo para erro genérico de schema cache (PGRST204 / 42703)
+      if (res.error.code === '42703' || res.error.code === 'PGRST204') {
+        const nextToStrip = optionalCols.find((col) => Object.prototype.hasOwnProperty.call(candidate, col))
+        if (nextToStrip) {
+          delete candidate[nextToStrip]
+          continue
+        }
+      }
+
+      return res
+    }
+    return { data: null, error: { message: 'Não foi possível salvar a conta.' } }
+  }
+
   const addAccount = async (e) => {
     e.preventDefault()
     if (!name.trim()) return
@@ -238,6 +277,7 @@ export function AdvancedPanel({
     const currentUserId = userId || (await supabase.auth.getSession()).data.session?.user?.id || 'default'
     const cleanName = name.trim()
     const limitNumeric = kind === 'card' && cardType !== 'debit' ? inputToAmount(creditLimit) : null
+    const resolvedParentId = kind === 'card' && parentAccountId ? parentAccountId : null
 
     const payload = {
       name: cleanName,
@@ -246,28 +286,11 @@ export function AdvancedPanel({
       closing_day: kind === 'card' && cardType !== 'debit' && closingDay ? Math.min(31, Math.max(1, parseInt(closingDay, 10))) : null,
       due_day: kind === 'card' && cardType !== 'debit' && dueDay ? Math.min(31, Math.max(1, parseInt(dueDay, 10))) : null,
       credit_limit: limitNumeric > 0 ? limitNumeric : null,
+      parent_account_id: resolvedParentId,
       user_id: currentUserId
     }
 
-    let insertRes = await supabase
-      .from('accounts')
-      .insert(payload)
-      .select()
-
-    if (insertRes.error) {
-      const { credit_limit, ...withoutLimit } = payload
-      insertRes = await supabase
-        .from('accounts')
-        .insert(withoutLimit)
-        .select()
-    }
-
-    if (insertRes.error) {
-      insertRes = await supabase
-        .from('accounts')
-        .insert({ name: cleanName, kind, user_id: currentUserId })
-        .select()
-    }
+    const insertRes = await mutateAccountResilient('insert', payload)
 
     setAddingAccount(false)
     if (insertRes.error) {
@@ -275,10 +298,12 @@ export function AdvancedPanel({
     }
 
     const created = insertRes.data?.[0]
-    const chosenLogo = logo || resolveBankLogo('', cleanName, kind).id
+    const parentAcc = resolvedParentId ? accounts.find((a) => a.id === resolvedParentId) : null
+    const chosenLogo = logo || parentAcc?.logo || resolveBankLogo('', cleanName, kind).id
     if (created?.id) {
       saveAccountLogo(currentUserId, created.id, chosenLogo)
       saveCardLimitLocal(currentUserId, created.id, limitNumeric > 0 ? limitNumeric : null)
+      saveAccountParentLocal(currentUserId, created.id, resolvedParentId)
     }
 
     setName('')
@@ -287,6 +312,7 @@ export function AdvancedPanel({
     setClosingDay('')
     setDueDay('')
     setCreditLimit('')
+    setParentAccountId('')
     window.dispatchEvent(new Event('finance-data-changed'))
     window.dispatchEvent(new Event('account-logos-changed'))
     load()
@@ -328,50 +354,35 @@ export function AdvancedPanel({
       editingAccount.kind === 'card' && cardTypeVal !== 'debit'
         ? inputToAmount(editingAccount.credit_limit_input ?? amountToInput(editingAccount.credit_limit))
         : null
+    const editParentId =
+      editingAccount.kind === 'card' && editingAccount.parent_account_id && editingAccount.parent_account_id !== editingAccount.id
+        ? editingAccount.parent_account_id
+        : null
 
-    let updateRes = await supabase
-      .from('accounts')
-      .update({
+    const updateRes = await mutateAccountResilient(
+      'update',
+      {
         name: cleanName,
         kind: editingAccount.kind,
         card_type: cardTypeVal,
         closing_day: closingVal,
         due_day: dueVal,
-        credit_limit: editLimitNumeric > 0 ? editLimitNumeric : null
-      })
-      .eq('id', editingAccount.id)
-
-    if (updateRes.error) {
-      updateRes = await supabase
-        .from('accounts')
-        .update({
-          name: cleanName,
-          kind: editingAccount.kind,
-          card_type: cardTypeVal,
-          closing_day: closingVal,
-          due_day: dueVal
-        })
-        .eq('id', editingAccount.id)
-    }
-
-    if (updateRes.error) {
-      updateRes = await supabase
-        .from('accounts')
-        .update({
-          name: cleanName,
-          kind: editingAccount.kind
-        })
-        .eq('id', editingAccount.id)
-    }
+        credit_limit: editLimitNumeric > 0 ? editLimitNumeric : null,
+        parent_account_id: editParentId
+      },
+      editingAccount.id
+    )
 
     setSavingEdit(false)
     if (updateRes.error) {
       return dialog.alert(updateRes.error.message, { title: 'Falha ao atualizar conta' })
     }
 
-    const chosenLogo = editingAccount.logo || resolveBankLogo('', cleanName, editingAccount.kind).id
+    const parentAcc = editParentId ? accounts.find((a) => a.id === editParentId) : null
+    const chosenLogo = editingAccount.logo || parentAcc?.logo || resolveBankLogo('', cleanName, editingAccount.kind).id
     saveAccountLogo(currentUserId, editingAccount.id, chosenLogo)
     saveCardLimitLocal(currentUserId, editingAccount.id, editLimitNumeric > 0 ? editLimitNumeric : null)
+    saveAccountParentLocal(currentUserId, editingAccount.id, editParentId)
 
     setEditingAccount(null)
     window.dispatchEvent(new Event('finance-data-changed'))
@@ -398,6 +409,7 @@ export function AdvancedPanel({
     }
 
     removeAccountLogo(currentUserId, id)
+    removeAccountParentLocal(currentUserId, id)
     window.dispatchEvent(new Event('finance-data-changed'))
     window.dispatchEvent(new Event('account-logos-changed'))
   }
@@ -471,6 +483,9 @@ export function AdvancedPanel({
       return dialog.alert(error.message, { title: 'Recorrência não excluída' })
     }
   }
+
+  const bankAccountOptions = accounts.filter((a) => a.kind !== 'card')
+  const accountById = Object.fromEntries(accounts.map((a) => [a.id, a]))
 
   if (!ready) {
     return (
@@ -584,6 +599,37 @@ export function AdvancedPanel({
                         </label>
                       ) : null}
 
+                      {editingAccount.kind === 'card' && bankAccountOptions.length > 0 && (
+                        <label className="account-form-field col-span-2">
+                          <span className="field-label">Conta Bancária Vinculada (Banco)</span>
+                          <select
+                            value={editingAccount.parent_account_id || ''}
+                            onChange={(e) => {
+                              const nextParentId = e.target.value
+                              const parentAcc = bankAccountOptions.find((b) => b.id === nextParentId)
+                              setEditingAccount({
+                                ...editingAccount,
+                                parent_account_id: nextParentId || null,
+                                logo: editingAccount.logo || parentAcc?.logo || ''
+                              })
+                            }}
+                            disabled={savingEdit}
+                          >
+                            <option value="">Sem vínculo / Cartão independente</option>
+                            {bankAccountOptions
+                              .filter((b) => b.id !== editingAccount.id)
+                              .map((bankAcc) => (
+                                <option key={bankAcc.id} value={bankAcc.id}>
+                                  {bankAcc.name}
+                                </option>
+                              ))}
+                          </select>
+                          <span className="field-hint">
+                            Permite filtrar o banco por completo (conta + cartões) na Visão Geral e no Extrato
+                          </span>
+                        </label>
+                      )}
+
                       {editingAccount.kind === 'card' && editingAccount.card_type !== 'debit' && (
                         <div className="account-card-dates-box col-span-2">
                           <div className="card-dates-header">
@@ -684,6 +730,12 @@ export function AdvancedPanel({
                 )
               }
 
+              const linkedParent = acc.parent_account_id ? accountById[acc.parent_account_id] : null
+              const linkedCardsCount =
+                acc.kind !== 'card'
+                  ? accounts.filter((c) => c.kind === 'card' && c.parent_account_id === acc.id).length
+                  : 0
+
               return (
                 <div key={acc.id} className="account-row-item">
                   <BankLogoBadge
@@ -700,6 +752,12 @@ export function AdvancedPanel({
                           <span className={`badge-pill ${acc.card_type === 'debit' ? 'badge-debit' : 'badge-credit'}`}>
                             {acc.card_type === 'debit' ? 'Cartão de Débito' : 'Cartão de Crédito'}
                           </span>
+                          {linkedParent && (
+                            <span className="acc-parent-pill" title={`Vinculado à conta ${linkedParent.name}`}>
+                              <Landmark size={11} />
+                              <span>{linkedParent.name}</span>
+                            </span>
+                          )}
                           {acc.card_type !== 'debit' && acc.closing_day && acc.due_day ? (
                             <small className="acc-dates-text">
                               Fecha dia {acc.closing_day} • Vence dia {acc.due_day}
@@ -720,7 +778,17 @@ export function AdvancedPanel({
                           ) : null}
                         </>
                       ) : (
-                        <small>Conta corrente / Carteira</small>
+                        <>
+                          <small>Conta corrente / Carteira</small>
+                          {linkedCardsCount > 0 && (
+                            <span className="acc-parent-pill">
+                              <CreditCard size={11} />
+                              <span>
+                                {linkedCardsCount} {linkedCardsCount === 1 ? 'cartão vinculado' : 'cartões vinculados'}
+                              </span>
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -797,7 +865,11 @@ export function AdvancedPanel({
                 <span className="field-label">Tipo</span>
                 <select
                   value={kind}
-                  onChange={(e) => setKind(e.target.value)}
+                  onChange={(e) => {
+                    const nextKind = e.target.value
+                    setKind(nextKind)
+                    if (nextKind !== 'card') setParentAccountId('')
+                  }}
                   disabled={addingAccount}
                 >
                   <option value="account">Conta Corrente / Dinheiro</option>
@@ -819,6 +891,43 @@ export function AdvancedPanel({
                   </select>
                 </label>
               ) : null}
+
+              {kind === 'card' && bankAccountOptions.length > 0 && (
+                <label className="account-form-field col-span-2">
+                  <span className="field-label">Conta Bancária Vinculada (Banco)</span>
+                  <select
+                    value={parentAccountId}
+                    onChange={(e) => {
+                      const nextParent = e.target.value
+                      setParentAccountId(nextParent)
+                      if (nextParent && !logo) {
+                        const parentAcc = bankAccountOptions.find((b) => b.id === nextParent)
+                        if (parentAcc?.logo) setLogo(parentAcc.logo)
+                      }
+                    }}
+                    disabled={addingAccount}
+                  >
+                    <option value="">Sem vínculo / Cartão independente</option>
+                    {bankAccountOptions.map((bankAcc) => (
+                      <option key={bankAcc.id} value={bankAcc.id}>
+                        {bankAcc.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="field-hint">
+                    Selecione a conta deste banco para poder filtrar conta + cartões juntos na Visão Geral e no Extrato
+                  </span>
+                </label>
+              )}
+
+              {kind === 'card' && cardType === 'debit' && (
+                <div className="account-debit-hint-box col-span-2">
+                  <Info size={14} />
+                  <span>
+                    Cartão de Débito: não exige data de fechamento nem vencimento. As compras debitam direto da conta sem gerar fatura mensal.
+                  </span>
+                </div>
+              )}
 
               {kind === 'card' && cardType === 'credit' && (
                 <div className="account-card-dates-box col-span-2">
@@ -1044,9 +1153,10 @@ function RecurringAdjustModal({
           </div>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn-close modal-close-btn"
             onClick={onClose}
             aria-label="Fechar"
+            title="Fechar"
             disabled={saving}
           >
             <X size={18} />

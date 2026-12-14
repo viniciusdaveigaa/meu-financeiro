@@ -260,10 +260,11 @@ export function TransactionModal({
           </div>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn-close modal-close-btn"
             disabled={saving}
             onClick={onClose}
             aria-label="Fechar"
+            title="Fechar"
           >
             <X size={18} />
           </button>

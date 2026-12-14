@@ -48,8 +48,12 @@ import {
   getSavedPaidStatusMap,
   savePaidStatusLocal,
   getSavedCardLimits,
+  getSavedAccountParents,
+  getPreviousCustomRange,
+  formatCustomRangeLabel,
   resolveIsPaid
 } from './utils/formatters'
+import { resolveSelectedAccountIds } from './utils/accountGroups'
 import { getSavedAccountLogos, resolveBankLogo } from './constants/bankLogos'
 import { FinancialAccountsHub } from './components/FinancialAccountsHub'
 import { OpenFinanceModal } from './components/OpenFinanceModal'
@@ -69,7 +73,22 @@ function MainDashboard({ session, onSignOut }) {
   const [planningSubTab, setPlanningSubTab] = useState('accounts') // 'accounts' | 'savings' | 'categories' | 'budgets'
   const [visitedPlanningTabs, setVisitedPlanningTabs] = useState(() => new Set(['accounts']))
   const [month, setMonth] = useState(getMonthKey(new Date()))
+  const [customRange, setCustomRange] = useState(null) // null | { from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' }
   const [dashboardAccountId, setDashboardAccountId] = useState('all')
+
+  const handleSelectMonth = (nextMonth) => {
+    setCustomRange(null)
+    setMonth(nextMonth)
+  }
+
+  const handleCustomRangeChange = (nextRange) => {
+    if (nextRange?.from && nextRange?.to) {
+      setCustomRange(nextRange)
+      setMonth(nextRange.to.slice(0, 7))
+    } else {
+      setCustomRange(null)
+    }
+  }
 
   useEffect(() => {
     setVisitedPlanningTabs((prev) => {
@@ -83,6 +102,7 @@ function MainDashboard({ session, onSignOut }) {
   // Data states
   const [entries, setEntries] = useState([])
   const [allEntries, setAllEntries] = useState([])
+  const [previousCustomEntries, setPreviousCustomEntries] = useState([])
   const [budgets, setBudgets] = useState([])
   const [accounts, setAccounts] = useState([])
   const [recurring, setRecurring] = useState([])
@@ -224,10 +244,12 @@ function MainDashboard({ session, onSignOut }) {
       if (!accountsRes.error) {
         const localLogos = getSavedAccountLogos(session.user.id)
         const localLimits = getSavedCardLimits(session.user.id)
+        const localParents = getSavedAccountParents(session.user.id)
         const accountsWithLogos = (accountsRes.data || []).map((acc) => ({
           ...acc,
           logo: acc.logo || localLogos[acc.id] || resolveBankLogo('', acc.name, acc.kind).id,
-          credit_limit: Number(acc.credit_limit) || Number(localLimits[acc.id]) || 0
+          credit_limit: Number(acc.credit_limit) || Number(localLimits[acc.id]) || 0,
+          parent_account_id: acc.parent_account_id || localParents[acc.id] || null
         }))
         setAccounts(accountsWithLogos)
       }
@@ -364,11 +386,15 @@ function MainDashboard({ session, onSignOut }) {
     const seq = ++loadSeqRef.current
     setLoading(true)
     setLoadError('')
-    const range = getMonthRange(month)
-    const oldestWindowMonth = changeMonth(month, -11)
+    const anchorMonth = customRange?.to ? customRange.to.slice(0, 7) : month
+    const range = getMonthRange(anchorMonth)
+    const oldestWindowMonth = changeMonth(anchorMonth, -11)
+    const prevCustom = customRange ? getPreviousCustomRange(customRange) : null
     // Margem de 1 mês nas pontas para capturar compras de cartão cuja fatura (invoice_month) cai na janela
-    const fetchFrom = `${changeMonth(oldestWindowMonth, -1)}-01`
-    const fetchTo = getMonthRange(changeMonth(month, 1)).to
+    const baseFetchFrom = `${changeMonth(oldestWindowMonth, -1)}-01`
+    const baseFetchTo = getMonthRange(changeMonth(anchorMonth, 1)).to
+    const fetchFrom = [baseFetchFrom, customRange?.from, prevCustom?.from].filter(Boolean).sort()[0]
+    const fetchTo = [baseFetchTo, customRange?.to].filter(Boolean).sort().at(-1)
 
     try {
       const [historicRes, budgetRes] = await Promise.all([
@@ -376,30 +402,38 @@ function MainDashboard({ session, onSignOut }) {
         supabase
           .from('budgets')
           .select('*')
-          .eq('month', `${month}-01`)
+          .eq('month', `${anchorMonth}-01`)
       ])
 
       if (seq !== loadSeqRef.current) return
 
       if (historicRes.error) {
-        setLoadError('Não foi possível carregar as informações do mês. Tente novamente.')
+        setLoadError('Não foi possível carregar as informações do período. Tente novamente.')
       }
 
       if (!historicRes.error) {
         const fetched = historicRes.data || []
-        const monthlyEntries = fetched
-          .filter((item) => getEffectiveMonth(item) === month)
-          .sort(
-            (a, b) =>
-              b.date.localeCompare(a.date) ||
-              (b.created_at || '').localeCompare(a.created_at || '')
-          )
+        const periodEntries = (
+          customRange?.from && customRange?.to
+            ? fetched.filter((item) => item.date >= customRange.from && item.date <= customRange.to)
+            : fetched.filter((item) => getEffectiveMonth(item) === month)
+        ).sort(
+          (a, b) =>
+            b.date.localeCompare(a.date) ||
+            (b.created_at || '').localeCompare(a.created_at || '')
+        )
+
+        const prevCustomRows = prevCustom
+          ? fetched.filter((item) => item.date >= prevCustom.from && item.date <= prevCustom.to)
+          : []
+
         const windowEntries = fetched.filter((item) => {
           const eff = getEffectiveMonth(item)
-          return eff >= oldestWindowMonth && eff <= month
+          return eff >= oldestWindowMonth && eff <= anchorMonth
         })
 
-        setEntries(monthlyEntries)
+        setEntries(periodEntries)
+        setPreviousCustomEntries(prevCustomRows)
         setAllEntries([
           ...windowEntries,
           { date: range.to, type: 'marker', amount: 0 }
@@ -430,7 +464,7 @@ function MainDashboard({ session, onSignOut }) {
 
   useEffect(() => {
     loadData()
-  }, [month])
+  }, [month, customRange?.from, customRange?.to])
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'smooth' })
@@ -453,7 +487,7 @@ function MainDashboard({ session, onSignOut }) {
       window.removeEventListener('account-logos-changed', handleConfigRefresh)
       window.removeEventListener('recurring-data-changed', handleConfigRefresh)
     }
-  }, [month])
+  }, [month, customRange?.from, customRange?.to])
 
   // Keyboard shortcut 'N' for new transaction
   useEffect(() => {
@@ -469,28 +503,33 @@ function MainDashboard({ session, onSignOut }) {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  // Reseta o filtro do painel caso a conta selecionada tenha sido removida
+  const selectedAccountIds = useMemo(
+    () => resolveSelectedAccountIds(dashboardAccountId, accounts),
+    [dashboardAccountId, accounts]
+  )
+
+  // Reseta o filtro do painel caso a conta ou grupo selecionado tenha sido removido
   useEffect(() => {
-    if (dashboardAccountId !== 'all' && accounts.length > 0 && !accounts.some((a) => a.id === dashboardAccountId)) {
+    if (dashboardAccountId !== 'all' && accounts.length > 0 && !selectedAccountIds) {
       setDashboardAccountId('all')
     }
-  }, [accounts, dashboardAccountId])
+  }, [accounts, dashboardAccountId, selectedAccountIds])
 
-  // Dados filtrados para a aba Visão Geral
+  // Dados filtrados para a aba Visão Geral (suporta conta individual ou banco completo)
   const dashboardEntries = useMemo(() => {
-    if (dashboardAccountId === 'all') return entries
-    return entries.filter((item) => item.account_id === dashboardAccountId)
-  }, [entries, dashboardAccountId])
+    if (!selectedAccountIds) return entries
+    return entries.filter((item) => selectedAccountIds.has(item.account_id))
+  }, [entries, selectedAccountIds])
 
   const dashboardAllEntries = useMemo(() => {
-    if (dashboardAccountId === 'all') return allEntries
-    return allEntries.filter((item) => item.type === 'marker' || item.account_id === dashboardAccountId)
-  }, [allEntries, dashboardAccountId])
+    if (!selectedAccountIds) return allEntries
+    return allEntries.filter((item) => item.type === 'marker' || selectedAccountIds.has(item.account_id))
+  }, [allEntries, selectedAccountIds])
 
   const dashboardAccounts = useMemo(() => {
-    if (dashboardAccountId === 'all') return accounts
-    return accounts.filter((acc) => acc.id === dashboardAccountId)
-  }, [accounts, dashboardAccountId])
+    if (!selectedAccountIds) return accounts
+    return accounts.filter((acc) => selectedAccountIds.has(acc.id))
+  }, [accounts, selectedAccountIds])
 
   // Calculations (escopo da Visão Geral)
   const incomes = useMemo(() => calculateTotal(dashboardEntries, 'income'), [dashboardEntries])
@@ -498,8 +537,12 @@ function MainDashboard({ session, onSignOut }) {
 
   const previousKey = changeMonth(month, -1)
   const previousEntries = useMemo(() => {
+    if (customRange?.from && customRange?.to) {
+      if (!selectedAccountIds) return previousCustomEntries
+      return previousCustomEntries.filter((item) => selectedAccountIds.has(item.account_id))
+    }
     return dashboardAllEntries.filter((item) => item.type !== 'marker' && getEffectiveMonth(item) === previousKey)
-  }, [dashboardAllEntries, previousKey])
+  }, [customRange, previousCustomEntries, selectedAccountIds, dashboardAllEntries, previousKey])
   const previousIncomes = useMemo(() => calculateTotal(previousEntries, 'income'), [previousEntries])
   const previousExpenses = useMemo(() => calculateTotal(previousEntries, 'expense'), [previousEntries])
 
@@ -1151,12 +1194,16 @@ function MainDashboard({ session, onSignOut }) {
                   {activeTab === 'planning'
                     ? 'Defina limites de gastos, acompanhe metas de economia e organize suas contas fixas.'
                     : activeTab === 'transactions'
-                    ? 'Consulte, filtre e gerencie todas as suas movimentações financeiras do mês.'
+                    ? customRange
+                      ? `Exibindo movimentações no período personalizado de ${formatCustomRangeLabel(customRange.from, customRange.to)}.`
+                      : 'Consulte, filtre e gerencie todas as suas movimentações financeiras do mês.'
+                    : customRange
+                    ? `Resumo das suas receitas, despesas e contas de ${formatCustomRangeLabel(customRange.from, customRange.to)}.`
                     : 'Resumo das suas receitas, despesas e metas em tempo real.'}
                 </p>
               </div>
 
-              {/* Filtro de conta (Visão Geral) + Seletor de mês */}
+              {/* Filtro de banco/conta (Visão Geral) + Seletor de mês / período personalizado */}
               <div className="hero-actions-block">
                 {activeTab === 'dashboard' && accounts.length > 0 && (
                   <AccountFilterPicker
@@ -1165,7 +1212,12 @@ function MainDashboard({ session, onSignOut }) {
                     onChange={setDashboardAccountId}
                   />
                 )}
-                <MonthPicker month={month} onChange={setMonth} />
+                <MonthPicker
+                  month={month}
+                  onChange={handleSelectMonth}
+                  customRange={customRange}
+                  onCustomRangeChange={handleCustomRangeChange}
+                />
               </div>
             </section>
 
@@ -1193,11 +1245,13 @@ function MainDashboard({ session, onSignOut }) {
                   expenses={expenses}
                   previousIncomes={previousIncomes}
                   previousExpenses={previousExpenses}
+                  customRange={customRange}
                 />
 
                 {/* Financial Health / Pulse */}
                 <FinancialPulse
                   month={month}
+                  customRange={customRange}
                   incomes={incomes}
                   expenses={expenses}
                   previousExpenses={previousExpenses}
@@ -1209,6 +1263,7 @@ function MainDashboard({ session, onSignOut }) {
                 <FinancialAccountsHub
                   userId={session?.user?.id}
                   month={month}
+                  customRange={customRange}
                   accounts={dashboardAccounts}
                   entries={dashboardEntries}
                   allEntries={dashboardAllEntries}
@@ -1226,12 +1281,14 @@ function MainDashboard({ session, onSignOut }) {
                   <FlowChart
                     entries={dashboardAllEntries}
                     month={month}
-                    onSelectMonth={(targetMonth) => setMonth(targetMonth)}
-                    onResetMonth={() => setMonth(getMonthKey(new Date()))}
+                    customRange={customRange}
+                    onSelectMonth={handleSelectMonth}
+                    onResetMonth={() => handleSelectMonth(getMonthKey(new Date()))}
                   />
                   <CategoryBreakdown
                     grouped={groupedCategories}
                     budgets={budgets}
+                    customRange={customRange}
                     onSelectCategory={handleFilterByCategory}
                   />
                 </section>
@@ -1257,6 +1314,7 @@ function MainDashboard({ session, onSignOut }) {
                         : setActiveTab('transactions')
                     }
                     month={month}
+                    customRange={customRange}
                   />
                 </section>
               </div>
@@ -1284,6 +1342,7 @@ function MainDashboard({ session, onSignOut }) {
                   onClearExternalFilter={() => setExternalTxFilter(null)}
                   compact={false}
                   month={month}
+                  customRange={customRange}
                 />
               </section>
             )}

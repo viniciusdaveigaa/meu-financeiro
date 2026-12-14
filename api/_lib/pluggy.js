@@ -165,6 +165,67 @@ export function isBalanceColumnMissingError(error) {
   )
 }
 
+export function isParentColumnMissingError(error) {
+  if (!error) return false
+  const code = String(error.code || '')
+  const msg = String(error.message || '').toLowerCase()
+  return (code === '42703' || code === 'PGRST204') && msg.includes('parent_account_id')
+}
+
+const BRAZIL_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+})
+
+/**
+ * Converte uma data/timestamp ISO da Pluggy para a data calendário do Brasil (YYYY-MM-DD).
+ * - Datas puras ('YYYY-MM-DD') ou meia-noite UTC exata ('T00:00:00(.000)?Z') são preservadas
+ *   como data calendário (vários bancos/Pluggy serializam datas sem hora em 00:00:00Z).
+ * - Timestamps reais com hora (ex.: 22:30 BRT = 01:30Z do dia seguinte) são convertidos
+ *   para o fuso America/Sao_Paulo, evitando o deslocamento de +1 dia.
+ */
+export function extractBrazilDate(isoStr) {
+  if (!isoStr || typeof isoStr !== 'string') return ''
+  const trimmed = isoStr.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
+
+  const midnightUtc = trimmed.match(/^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.0+)?(?:Z|\+00:?00)$/i)
+  if (midnightUtc) return midnightUtc[1]
+
+  const parsed = new Date(trimmed)
+  if (!Number.isNaN(parsed.getTime())) {
+    const formatted = BRAZIL_DATE_FMT.format(parsed)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) return formatted
+  }
+
+  const fallback = trimmed.slice(0, 10)
+  return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : ''
+}
+
+export function addDaysIso(isoDate, deltaDays) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))) return ''
+  const dt = new Date(`${isoDate}T12:00:00Z`)
+  dt.setUTCDate(dt.getUTCDate() + deltaDays)
+  return dt.toISOString().slice(0, 10)
+}
+
+export function todayBrazilIso() {
+  return BRAZIL_DATE_FMT.format(new Date())
+}
+
+export function daysAgoBrazilIso(days) {
+  return addDaysIso(todayBrazilIso(), -Math.max(0, Number(days) || 0))
+}
+
+function diffDaysBetweenIso(isoA, isoB) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoA) || !/^\d{4}-\d{2}-\d{2}$/.test(isoB)) return null
+  const a = new Date(`${isoA}T12:00:00Z`).getTime()
+  const b = new Date(`${isoB}T12:00:00Z`).getTime()
+  return Math.round((b - a) / (24 * 60 * 60 * 1000))
+}
+
 export function sendJson(res, status, payload) {
   const body = JSON.stringify(payload)
   if (typeof res.setHeader === 'function') {
@@ -441,24 +502,114 @@ export async function getPluggyCreditCardBills(accountId, credentials) {
     const data = await pluggyAuthedFetch(`/bills?accountId=${encodeURIComponent(accountId)}`, { credentials })
     const bills = Array.isArray(data?.results) ? data.results : []
     const billMonthMap = new Map()
-    let latestDueDate = ''
+    const normalizedBills = []
+    let latestDueForClose = ''
+    let latestDueForDue = ''
     let inferredClosingDay = null
+    let inferredDueDay = null
+
     for (const bill of bills) {
-      if (bill?.id && typeof bill.dueDate === 'string' && bill.dueDate.length >= 7) {
-        billMonthMap.set(bill.id, bill.dueDate.slice(0, 7))
-        const closeCandidate = extractDayFromIso(
-          bill.closingDate || bill.balanceCloseDate || bill.periodEnd
-        )
-        if (closeCandidate && bill.dueDate >= latestDueDate) {
-          latestDueDate = bill.dueDate
-          inferredClosingDay = closeCandidate
-        }
+      const dueDateIso = extractBrazilDate(bill?.dueDate)
+      if (!bill?.id || !dueDateIso) continue
+
+      const dueMonth = dueDateIso.slice(0, 7)
+      billMonthMap.set(bill.id, dueMonth)
+
+      const dueDayCandidate = extractDayFromIso(dueDateIso)
+      if (dueDayCandidate && dueDateIso >= latestDueForDue) {
+        latestDueForDue = dueDateIso
+        inferredDueDay = dueDayCandidate
       }
+
+      const explicitCloseIso = extractBrazilDate(
+        bill.closingDate || bill.balanceCloseDate || bill.periodEnd || bill.closeDate
+      )
+      const periodStartIso = extractBrazilDate(bill.periodStart || bill.startDate)
+      const closeFromPeriodStart = periodStartIso ? addDaysIso(periodStartIso, -1) : ''
+      const closeCandidate = extractDayFromIso(explicitCloseIso || closeFromPeriodStart)
+
+      if (closeCandidate && dueDateIso >= latestDueForClose) {
+        latestDueForClose = dueDateIso
+        inferredClosingDay = closeCandidate
+      }
+
+      normalizedBills.push({
+        id: String(bill.id),
+        dueDate: dueDateIso,
+        dueMonth,
+        closingDate: explicitCloseIso || null
+      })
     }
-    return { billMonthMap, inferredClosingDay }
+
+    normalizedBills.sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+    return { billMonthMap, bills: normalizedBills, inferredClosingDay, inferredDueDay }
   } catch {
-    return { billMonthMap: new Map(), inferredClosingDay: null }
+    return { billMonthMap: new Map(), bills: [], inferredClosingDay: null, inferredDueDay: null }
   }
+}
+
+/**
+ * Quando a instituição não informa `balanceCloseDate` nem `closingDate` na fatura (ex.: Santander),
+ * tenta inferir o dia de fechamento pela fronteira exata entre duas faturas consecutivas
+ * usando compras à vista (não parceladas) vinculadas via `creditCardMetadata.billId`.
+ */
+export function inferClosingDayFromBillsAndTransactions(bills = [], rawTransactions = []) {
+  if (!Array.isArray(bills) || bills.length < 2 || !Array.isArray(rawTransactions) || rawTransactions.length === 0) {
+    return null
+  }
+
+  const datesByBill = new Map()
+  for (const tx of rawTransactions) {
+    const billId = tx?.creditCardMetadata?.billId ? String(tx.creditCardMetadata.billId) : ''
+    if (!billId) continue
+    const totalInst = Number(tx?.creditCardMetadata?.totalInstallments) || 0
+    if (totalInst > 1) continue
+    const pluggyType = String(tx?.type || '').toUpperCase()
+    if (pluggyType === 'CREDIT') continue
+
+    const txDate = resolveTransactionBrazilDate(tx, { isCreditAccount: true, installmentNumber: null, installmentTotal: null })
+    if (!txDate) continue
+    if (!datesByBill.has(billId)) datesByBill.set(billId, [])
+    datesByBill.get(billId).push(txDate)
+  }
+
+  // Analisa pares de faturas consecutivas do mais recente para o mais antigo
+  for (let i = bills.length - 1; i >= 1; i -= 1) {
+    const prevBill = bills[i - 1]
+    const nextBill = bills[i]
+    const prevDates = (datesByBill.get(prevBill.id) || []).filter((d) => {
+      const gapToDue = diffDaysBetweenIso(d, prevBill.dueDate)
+      return gapToDue !== null && gapToDue >= 1 && gapToDue <= 40
+    })
+    const nextDates = (datesByBill.get(nextBill.id) || []).filter((d) => {
+      const gapToDue = diffDaysBetweenIso(d, nextBill.dueDate)
+      return gapToDue !== null && gapToDue >= 1 && gapToDue <= 45
+    })
+    if (prevDates.length === 0 || nextDates.length === 0) continue
+
+    prevDates.sort()
+    nextDates.sort()
+    const maxPrev = prevDates[prevDates.length - 1]
+    const minNext = nextDates[0]
+    const boundaryGap = diffDaysBetweenIso(maxPrev, minNext)
+    const gapToPrevDue = diffDaysBetweenIso(maxPrev, prevBill.dueDate)
+
+    // Fronteira estreita (1 a 2 dias entre a última compra de uma fatura e a primeira da seguinte)
+    // dentro da janela normal de fechamento brasileiro (3 a 15 dias antes do vencimento)
+    if (
+      boundaryGap !== null &&
+      boundaryGap >= 1 &&
+      boundaryGap <= 2 &&
+      gapToPrevDue !== null &&
+      gapToPrevDue >= 3 &&
+      gapToPrevDue <= 15
+    ) {
+      const inferred = extractDayFromIso(maxPrev)
+      if (inferred) return inferred
+    }
+  }
+
+  return null
 }
 
 export async function getPluggyTransactions(accountId, { dateFrom, dateTo, credentials }) {
@@ -732,25 +883,65 @@ function isInvoicePaymentDescription(rawText = '', isCreditAccount = false, plug
   )
 }
 
-function resolveInvoiceMonth(dateStr, closingDay, billId, billMonthMap) {
+function addMonthsToMonthKey(monthKey, delta) {
+  const dt = new Date(`${monthKey}-01T12:00:00Z`)
+  dt.setUTCMonth(dt.getUTCMonth() + delta)
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+function resolveInvoiceMonth(dateStr, closingDay, dueDay, billId, billMonthMap, billForecastDate = '') {
   if (billId && billMonthMap?.has(billId)) {
     return billMonthMap.get(billId)
+  }
+  if (typeof billForecastDate === 'string' && /^\d{4}-\d{2}/.test(billForecastDate.trim())) {
+    return billForecastDate.trim().slice(0, 7)
   }
   const baseMonth = dateStr.slice(0, 7)
   const day = parseInt(dateStr.slice(8, 10), 10)
   const close = parseInt(closingDay, 10)
-  if (close >= 1 && close <= 31 && day > close) {
-    const dt = new Date(`${baseMonth}-01T12:00:00Z`)
-    dt.setUTCMonth(dt.getUTCMonth() + 1)
-    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`
+  const due = parseInt(dueDay, 10)
+
+  if (close >= 1 && close <= 31) {
+    let targetMonth = day > close ? addMonthsToMonthKey(baseMonth, 1) : baseMonth
+    // Se o vencimento cai no mês seguinte ao fechamento (ex.: fecha dia 26, vence dia 5)
+    if (due >= 1 && due <= 31 && due < close) {
+      targetMonth = addMonthsToMonthKey(targetMonth, 1)
+    }
+    return targetMonth
   }
   return baseMonth
 }
 
 function extractDayFromIso(isoStr) {
-  if (typeof isoStr !== 'string' || isoStr.length < 10) return null
-  const day = parseInt(isoStr.slice(8, 10), 10)
+  const brDate = extractBrazilDate(isoStr)
+  if (!brDate || brDate.length < 10) return null
+  const day = parseInt(brDate.slice(8, 10), 10)
   return day >= 1 && day <= 31 ? day : null
+}
+
+function resolveTransactionBrazilDate(tx, { isCreditAccount = false, installmentNumber = null, installmentTotal = null } = {}) {
+  const primaryDate = extractBrazilDate(tx?.date)
+  if (!primaryDate) return ''
+
+  // Para compras à vista ou 1ª parcela no cartão de crédito, se a Pluggy trouxer
+  // o horário/data real da compra (transactionDateTime / purchaseDate) próximo à data postada (<= 4 dias),
+  // prioriza a data real da compra no fuso do Brasil para evitar defasagem de faturamento/UTC.
+  const isLaterInstallment = installmentTotal && installmentTotal > 1 && installmentNumber && installmentNumber > 1
+  if (isCreditAccount && !isLaterInstallment) {
+    const rawPurchaseCandidate =
+      tx?.creditCardMetadata?.transactionDateTime ||
+      tx?.creditCardMetadata?.purchaseDate ||
+      ''
+    const purchaseDate = extractBrazilDate(rawPurchaseCandidate)
+    if (purchaseDate) {
+      const gap = diffDaysBetweenIso(purchaseDate, primaryDate)
+      if (gap !== null && gap >= -1 && gap <= 4) {
+        return purchaseDate
+      }
+    }
+  }
+
+  return primaryDate
 }
 
 function detectBankPaymentMethod(tx, rawDesc, { isNeutralTransfer = false } = {}) {
@@ -758,7 +949,21 @@ function detectBankPaymentMethod(tx, rawDesc, { isNeutralTransfer = false } = {}
   const norm = normalizeText(rawDesc)
   if (isNeutralTransfer) return 'transfer'
   if (op.includes('PIX') || norm.includes('pix')) return 'pix'
-  if (op.includes('DEBIT') || norm.includes('compra no debito') || norm.includes('compra cartao')) return 'debit'
+  if (
+    op.includes('DEBIT') ||
+    norm.includes('compra no debito') ||
+    norm.includes('compra debito') ||
+    norm.includes('compra cartao deb') ||
+    norm.includes('compra com cartao') ||
+    norm.includes('compra cartao') ||
+    norm.includes('cartao de debito') ||
+    norm.includes('pgto debito') ||
+    norm.includes('debito visa') ||
+    norm.includes('debito master') ||
+    norm.includes('debito elo')
+  ) {
+    return 'debit'
+  }
   return 'other'
 }
 
@@ -780,17 +985,109 @@ function toFiniteMoneyOrNull(value) {
   return Number.isFinite(num) ? Number(num.toFixed(2)) : null
 }
 
-export function buildLocalAccountDraft({ pluggyAccount, connectorName, userId, nowIso }) {
-  const isCredit = String(pluggyAccount.type || '').toUpperCase() === 'CREDIT'
+export function classifyPluggyAccount(pluggyAccount = {}) {
+  const rawType = String(pluggyAccount.type || '').toUpperCase()
+  const rawSubtype = String(pluggyAccount.subtype || '').toUpperCase()
+  const rawNameNorm = normalizeText(pluggyAccount.marketingName || pluggyAccount.name || '')
+
+  const isDebitCard =
+    rawType === 'DEBIT' ||
+    rawSubtype.includes('DEBIT') ||
+    (rawType === 'CARD' && !rawSubtype.includes('CREDIT')) ||
+    (rawType === 'CREDIT' && rawSubtype.includes('DEBIT')) ||
+    (rawType !== 'BANK' && rawNameNorm.includes('debito') && !rawNameNorm.includes('credito'))
+
+  const isCredit = !isDebitCard && (rawType === 'CREDIT' || rawSubtype.includes('CREDIT_CARD'))
+  const isSavings = !isCredit && !isDebitCard && (rawSubtype.includes('SAVINGS') || rawNameNorm.includes('poupanca'))
+  const isBank = !isCredit && !isDebitCard && rawType === 'BANK'
+
+  let subtypeLabel = 'Conta corrente'
+  if (isCredit) subtypeLabel = 'Cartão de crédito'
+  else if (isDebitCard) subtypeLabel = 'Cartão de débito'
+  else if (isSavings) subtypeLabel = 'Conta poupança'
+
+  return {
+    supported: isCredit || isDebitCard || isBank,
+    isCredit,
+    isDebitCard,
+    isSavings,
+    isBank,
+    kind: isCredit || isDebitCard ? 'card' : 'account',
+    cardType: isCredit ? 'credit' : isDebitCard ? 'debit' : null,
+    remoteType: isCredit ? 'credit' : isDebitCard ? 'debit' : 'bank',
+    subtypeLabel
+  }
+}
+
+export function isPluggyAccountSupported(pluggyAccount) {
+  return classifyPluggyAccount(pluggyAccount).supported
+}
+
+function extractLast4AccountDigits(pluggyAccount = {}) {
+  const raw = String(pluggyAccount.number || pluggyAccount.bankData?.transferNumber || '').replace(/[^a-zA-Z0-9]/g, '')
+  if (raw.length < 2) return ''
+  return raw.slice(-4)
+}
+
+function truncateAccountName(str, max = 60) {
+  const clean = String(str || '').replace(/\s+/g, ' ').trim()
+  if (clean.length <= max) return clean
+  return clean.slice(0, max).trim()
+}
+
+function appendAccountSuffix(base, suffix, max = 60) {
+  const cleanBase = String(base || '').replace(/\s+/g, ' ').trim()
+  const cleanSuffix = String(suffix || '').trim()
+  if (!cleanSuffix) return truncateAccountName(cleanBase, max)
+  if (normalizeText(cleanBase).includes(normalizeText(cleanSuffix.replace(/[()•]/g, '')))) {
+    return truncateAccountName(cleanBase, max)
+  }
+  const available = Math.max(10, max - cleanSuffix.length - 1)
+  return `${cleanBase.slice(0, available).trim()} ${cleanSuffix}`
+}
+
+export function buildLocalAccountDraft({
+  pluggyAccount,
+  connectorName,
+  userId,
+  nowIso,
+  siblingAccounts = []
+}) {
+  const classification = classifyPluggyAccount(pluggyAccount)
+  const { isCredit, isDebitCard, isSavings, kind, cardType } = classification
   const rawBank = (pluggyAccount.marketingName || pluggyAccount.name || '').trim()
   const prefix = connectorName && !isMeuPluggyConnector(connectorName) ? connectorName.trim() : ''
 
-  let displayName = rawBank || (isCredit ? 'Cartão Open Finance' : 'Conta Open Finance')
+  let displayName = rawBank || (isCredit ? 'Cartão de Crédito' : isDebitCard ? 'Cartão de Débito' : 'Conta Open Finance')
   if (prefix && !displayName.toLowerCase().includes(prefix.toLowerCase())) {
     displayName = `${prefix} - ${displayName}`
   }
-  if (displayName.length > 60) {
-    displayName = displayName.slice(0, 60).trim()
+
+  // Diferencia automaticamente Conta Poupança e Cartão de Débito para evitar nomes duplicados
+  if (isSavings && !normalizeText(displayName).includes('poupanca')) {
+    displayName = appendAccountSuffix(displayName, '(Poupança)', 60)
+  } else if (isDebitCard && !normalizeText(displayName).includes('debito')) {
+    displayName = appendAccountSuffix(displayName, '(Débito)', 60)
+  } else {
+    displayName = truncateAccountName(displayName, 60)
+  }
+
+  // Se houver duas ou mais contas irmãs com o mesmo nome base (ex.: 2 contas correntes Santander),
+  // diferencia pelos últimos 4 dígitos ou rótulo do subtipo
+  if (Array.isArray(siblingAccounts) && siblingAccounts.length > 1) {
+    const normCurrent = normalizeText(rawBank || displayName)
+    const sameNameSiblings = siblingAccounts.filter((sib) => {
+      if (!sib || String(sib.id) === String(pluggyAccount.id)) return false
+      const sibClass = classifyPluggyAccount(sib)
+      const sibRaw = normalizeText(sib.marketingName || sib.name || '')
+      return sibRaw === normCurrent && sibClass.isSavings === isSavings && sibClass.kind === kind
+    })
+    if (sameNameSiblings.length > 0) {
+      const last4 = extractLast4AccountDigits(pluggyAccount)
+      if (last4) {
+        displayName = appendAccountSuffix(displayName, `(••${last4})`, 60)
+      }
+    }
   }
 
   const creditData = pluggyAccount.creditData || {}
@@ -803,8 +1100,8 @@ export function buildLocalAccountDraft({ pluggyAccount, connectorName, userId, n
   return {
     user_id: userId,
     name: displayName,
-    kind: isCredit ? 'card' : 'account',
-    card_type: isCredit ? 'credit' : null,
+    kind,
+    card_type: cardType,
     credit_limit: isCredit && creditLimit && creditLimit > 0 ? creditLimit : null,
     closing_day: isCredit ? closingDay : null,
     due_day: isCredit ? dueDay : null,
@@ -822,18 +1119,32 @@ export function mapPluggyTransaction({
   pluggyAccount,
   userId,
   billMonthMap,
-  inferredClosingDay = null
+  inferredClosingDay = null,
+  inferredDueDay = null
 }) {
   if (!tx?.id) return null
 
-  const dateStr = String(tx.date || '').slice(0, 10)
+  const classification = classifyPluggyAccount(pluggyAccount)
+  const isCreditAccount = classification.isCredit
+  const isDebitCardAccount = classification.isDebitCard
+
+  const installmentNumber = Number(tx.creditCardMetadata?.installmentNumber) || null
+  const installmentTotal = Number(tx.creditCardMetadata?.totalInstallments) || null
+  const hasInstallments = Boolean(
+    installmentTotal && installmentTotal > 1 && installmentNumber && installmentNumber >= 1
+  )
+
+  const dateStr = resolveTransactionBrazilDate(tx, {
+    isCreditAccount,
+    installmentNumber,
+    installmentTotal
+  })
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null
 
   const rawAmount = Number(tx.amount)
   const amount = Number(Math.abs(rawAmount).toFixed(2))
   if (!(amount > 0)) return null
 
-  const isCreditAccount = String(pluggyAccount.type || '').toUpperCase() === 'CREDIT'
   const pluggyType = String(tx.type || '').toUpperCase()
 
   let type
@@ -895,17 +1206,17 @@ export function mapPluggyTransaction({
       invoiceMonth = resolveInvoiceMonth(
         dateStr,
         localAccount.closing_day || inferredClosingDay,
+        localAccount.due_day || inferredDueDay,
         tx.creditCardMetadata?.billId,
-        billMonthMap
+        billMonthMap,
+        tx.creditCardMetadata?.billForecastDate
       )
+    } else if (isDebitCardAccount) {
+      paymentMethod = type === 'expense' ? 'debit' : 'other'
     } else {
       paymentMethod = detectBankPaymentMethod(tx, combinedDesc, { isNeutralTransfer: false })
     }
   }
-
-  const installmentNumber = Number(tx.creditCardMetadata?.installmentNumber) || null
-  const installmentTotal = Number(tx.creditCardMetadata?.totalInstallments) || null
-  const hasInstallments = installmentTotal && installmentTotal > 1 && installmentNumber && installmentNumber >= 1
 
   return {
     user_id: userId,

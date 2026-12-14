@@ -61,7 +61,7 @@ function barPath(x, yTop, width, yBase, radius = 5) {
   return `M${x},${yBase} V${yTop - r} Q${x},${yTop} ${x + r},${yTop} H${x + width - r} Q${x + width},${yTop} ${x + width},${yTop - r} V${yBase} Z`
 }
 
-export function FlowChart({ entries, month, onSelectMonth, onResetMonth }) {
+export function FlowChart({ entries, month, customRange = null, onSelectMonth, onResetMonth }) {
   const { hidden } = usePrivacy()
   const [mode, setMode] = useState('flow')
   const [range, setRange] = useState(6)
@@ -70,7 +70,8 @@ export function FlowChart({ entries, month, onSelectMonth, onResetMonth }) {
   const pointerType = useRef('mouse')
 
   const currentKey = getMonthKey(new Date())
-  const isDifferentFromCurrent = month !== currentKey
+  const isCustom = Boolean(customRange?.from && customRange?.to)
+  const isDifferentFromCurrent = month !== currentKey || isCustom
 
   const data = useMemo(() => {
     let running = 0
@@ -148,7 +149,7 @@ export function FlowChart({ entries, month, onSelectMonth, onResetMonth }) {
                 title="Voltar o gráfico e painel para o mês atual"
               >
                 <RotateCcw size={12} />
-                <span>Resetar mês</span>
+                <span>{isCustom ? 'Voltar ao mês' : 'Resetar mês'}</span>
               </button>
             )}
           </div>

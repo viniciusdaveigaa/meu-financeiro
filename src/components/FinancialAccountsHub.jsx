@@ -18,6 +18,7 @@ import {
   Wallet
 } from 'lucide-react'
 import {
+  formatCustomRangeLabel,
   formatMonthName,
   getEffectiveMonth,
   getMonthKey,
@@ -33,6 +34,7 @@ import { BankLogoBadge, Money } from './ui'
 export function FinancialAccountsHub({
   userId,
   month,
+  customRange = null,
   entries = [],
   allEntries = [],
   accounts = [],
@@ -100,8 +102,12 @@ export function FinancialAccountsHub({
     [accounts]
   )
 
+  const isCustomRange = Boolean(customRange?.from && customRange?.to)
+  const periodCaption = isCustomRange
+    ? formatCustomRangeLabel(customRange.from, customRange.to)
+    : formatMonthName(month)
   const currentMonthKey = getMonthKey(new Date())
-  const isCurrentMonth = month === currentMonthKey
+  const isCurrentMonth = !isCustomRange && month === currentMonthKey
 
   // Calcula saldos por conta bancária (saldo real via Open Finance quando disponível no mês atual)
   const bankBalances = useMemo(() => {
@@ -356,7 +362,7 @@ export function FinancialAccountsHub({
         <div className="fin-hub-block">
           <div className="fin-block-subhead">
             <span className="fin-block-label">
-              <CreditCard size={15} /> Faturas de Cartão de Crédito — {formatMonthName(month)}
+              <CreditCard size={15} /> Faturas de Cartão de Crédito — {periodCaption}
             </span>
             <button
               type="button"
@@ -399,7 +405,9 @@ export function FinancialAccountsHub({
 
                 <div className="fin-invoice-middle">
                   <div>
-                    <span className="fin-val-caption">Total da fatura no mês</span>
+                    <span className="fin-val-caption">
+                      {isCustomRange ? 'Compras no período' : 'Total da fatura no mês'}
+                    </span>
                     <strong className="fin-invoice-amount">
                       <Money value={card.invoiceTotal} />
                     </strong>
@@ -520,7 +528,7 @@ export function FinancialAccountsHub({
                     </strong>
                   </div>
                   <div className="fin-bal-month">
-                    <span>Movimento no mês</span>
+                    <span>{isCustomRange ? 'Movimento no período' : 'Movimento no mês'}</span>
                     <strong className={acc.monthNet < 0 ? 'neg' : ''}>
                       <Money value={acc.monthNet} prefix={acc.monthNet > 0 ? '+ ' : ''} />
                     </strong>

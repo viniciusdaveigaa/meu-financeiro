@@ -23,11 +23,13 @@ import {
 import {
   dayGroupLabel,
   searchableText,
+  formatCustomRangeLabel,
   formatMonthName,
   isNeutralEntry,
   isCreditEntry,
   resolveIsPaid
 } from '../utils/formatters'
+import { buildAccountBankGroups, resolveSelectedAccountIds } from '../utils/accountGroups'
 import { getCategoryLabel } from '../constants/categories'
 import { useCategories } from '../context/CategoryContext'
 import { exportToCsv } from '../utils/exportImport'
@@ -72,7 +74,8 @@ export function TransactionList({
   compact = false,
   limit = 6,
   onViewAll,
-  month = ''
+  month = '',
+  customRange = null
 }) {
   const dialog = useAppDialog()
   const { categories, getMeta } = useCategories()
@@ -96,29 +99,37 @@ export function TransactionList({
   useEffect(() => {
     if (!externalFilter) return
     if (externalFilter.accountId) {
-      setAccountFilter(externalFilter.accountId)
-      setFiltersOpen(true)
+      setAccountFilter(externalFilter.accountId === 'ALL' ? 'all' : externalFilter.accountId)
+      if (externalFilter.accountId !== 'ALL') setFiltersOpen(true)
     }
     if (externalFilter.category) {
-      setCategoryFilter(externalFilter.category)
-      setFiltersOpen(true)
+      setCategoryFilter(externalFilter.category === 'ALL' ? 'all' : externalFilter.category)
+      if (externalFilter.category !== 'ALL') setFiltersOpen(true)
     }
     onClearExternalFilter?.()
   }, [externalFilter])
 
-  // Limpa seleção ao trocar de mês
+  const isCustomRange = Boolean(customRange?.from && customRange?.to)
+  const periodLabel = isCustomRange
+    ? formatCustomRangeLabel(customRange.from, customRange.to)
+    : formatMonthName(month)
+  const periodFileSlug = isCustomRange
+    ? `${customRange.from}_a_${customRange.to}`
+    : month || 'completo'
+
+  // Limpa seleção ao trocar de mês ou período personalizado
   useEffect(() => {
     setSelectedIds(new Set())
     setSelectionMode(false)
-  }, [month])
+  }, [month, customRange?.from, customRange?.to])
 
   const handleDeleteAllMonth = async () => {
     if (!entries || entries.length === 0 || deletingMonth) return
-    const monthLabel = formatMonthName(month)
+    const scopeLabel = periodLabel || 'este período'
     const confirmed = await dialog.confirm(
-      `Deseja realmente excluir todos os ${entries.length} lançamentos de ${monthLabel}? Esta ação apagará permanentemente todas as movimentações deste mês e não poderá ser desfeita.`,
+      `Deseja realmente excluir todos os ${entries.length} lançamentos de ${scopeLabel}? Esta ação apagará permanentemente todas as movimentações exibidas neste período e não poderá ser desfeita.`,
       {
-        title: `Excluir todos os lançamentos de ${monthLabel}?`,
+        title: `Excluir todos os lançamentos de ${scopeLabel}?`,
         confirmLabel: 'Sim, excluir tudo',
         cancelLabel: 'Cancelar',
         danger: true
@@ -141,6 +152,12 @@ export function TransactionList({
     [accounts]
   )
 
+  const bankGroups = useMemo(() => buildAccountBankGroups(accounts || []), [accounts])
+  const selectedAccountFilterIds = useMemo(
+    () => resolveSelectedAccountIds(accountFilter, accounts || []),
+    [accountFilter, accounts]
+  )
+
   const filtered = useMemo(() => {
     const query = searchableText(search.trim())
     return entries
@@ -156,8 +173,8 @@ export function TransactionList({
         if (typeFilter === 'pending' && isPaid) return false
         if (typeFilter === 'credit' && !isCredit) return false
         if (typeFilter === 'neutral' && !neutral) return false
-        if (categoryFilter !== 'all' && item.category !== categoryFilter) return false
-        if (accountFilter !== 'all' && item.account_id !== accountFilter) return false
+        if (categoryFilter !== 'all' && categoryFilter !== 'ALL' && item.category !== categoryFilter) return false
+        if (selectedAccountFilterIds && !selectedAccountFilterIds.has(item.account_id)) return false
         if (
           query &&
           !searchableText(
@@ -174,7 +191,7 @@ export function TransactionList({
         if (sortBy === 'amount-asc') return Number(a.amount) - Number(b.amount)
         return b.date.localeCompare(a.date) || b.created_at?.localeCompare(a.created_at)
       })
-  }, [entries, typeFilter, categoryFilter, accountFilter, search, sortBy, accountMap, paidMap])
+  }, [entries, typeFilter, categoryFilter, selectedAccountFilterIds, search, sortBy, accountMap, paidMap])
 
   const visible = compact ? filtered.slice(0, limit) : filtered
   const groupByDay = sortBy.startsWith('date')
@@ -288,8 +305,8 @@ export function TransactionList({
 
   const handleExportCsv = async () => {
     const count = filtered.length
-    const filename = `extrato-saldo-claro-${month || 'completo'}.csv`
-    const periodLabel = formatMonthName(month) || 'Extrato completo'
+    const filename = `extrato-saldo-claro-${periodFileSlug}.csv`
+    const refLabel = periodLabel || 'Extrato completo'
     const confirmed = await dialog.confirmDownload({
       title: 'Exportar Extrato em Planilha CSV',
       message: 'Confirme a exportação dos lançamentos para planilha:',
@@ -298,7 +315,7 @@ export function TransactionList({
       fileFormat: 'CSV',
       description: 'Arquivo de planilha com colunas de Data, Tipo, Descrição, Categoria, Valor, Conta e Parcelas.',
       details: [
-        { label: 'Referência', value: periodLabel },
+        { label: 'Referência', value: refLabel },
         { label: 'Lançamentos', value: `${count} registro${count === 1 ? '' : 's'}` },
         { label: 'Formato', value: 'CSV compatível com Excel' },
         { label: 'Filtro', value: hasFilters ? 'Lançamentos filtrados' : 'Todos os itens' }
@@ -307,14 +324,16 @@ export function TransactionList({
     })
 
     if (!confirmed) return
-    exportToCsv({ entries: filtered, month, accounts })
+    exportToCsv({ entries: filtered, month: periodFileSlug, accounts })
   }
 
   return (
     <article className={`card tx-card ${compact ? 'is-compact' : ''}`}>
       <header className="card-head">
         <div>
-          <span className="eyebrow">{compact ? 'Movimentações' : 'Extrato do mês'}</span>
+          <span className="eyebrow">
+            {compact ? 'Movimentações' : isCustomRange ? 'Extrato do período' : 'Extrato do mês'}
+          </span>
           <h3 className="card-title">
             {compact ? 'Últimos lançamentos' : `${filtered.length} ${filtered.length === 1 ? 'lançamento' : 'lançamentos'}`}
           </h3>
@@ -393,7 +412,7 @@ export function TransactionList({
             <div><span>Saídas</span><Money value={filteredExpense} className="neg" /></div>
             <div><span>Saldo</span><Money value={filteredIncome - filteredExpense} /></div>
             <div>
-              <span>Pendentes no mês</span>
+              <span>{isCustomRange ? 'Pendentes no período' : 'Pendentes no mês'}</span>
               <Money value={pendingTotal} className={pendingTotal > 0 ? 'warn-text' : ''} />
             </div>
           </div>
@@ -534,12 +553,32 @@ export function TransactionList({
               </label>
               {accounts?.length > 0 && (
                 <label className="field">
-                  <span>Conta ou cartão</span>
+                  <span>Banco, conta ou cartão</span>
                   <select value={accountFilter} onChange={(event) => setAccountFilter(event.target.value)}>
                     <option value="all">Todas as contas</option>
-                    {accounts.map((account) => (
-                      <option key={account.id} value={account.id}>{account.name}</option>
-                    ))}
+                    {bankGroups.some((g) => g.isMulti) && (
+                      <optgroup label="Bancos completos (conta + cartões)">
+                        {bankGroups
+                          .filter((g) => g.isMulti)
+                          .map((group) => (
+                            <option key={group.id} value={group.id}>
+                              {group.label} — Completo ({group.subtitle})
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Contas e cartões individuais">
+                      {accounts.map((account) => (
+                        <option key={account.id} value={account.id}>
+                          {account.name}
+                          {account.kind === 'card'
+                            ? account.card_type === 'debit'
+                              ? ' (Débito)'
+                              : ' (Crédito)'
+                            : ''}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
                 </label>
               )}
@@ -566,7 +605,7 @@ export function TransactionList({
       ) : visible.length === 0 ? (
         <div className="empty-state">
           <span className="empty-icon"><ReceiptText size={22} /></span>
-          <h4>{hasFilters ? 'Nada encontrado' : 'Nenhum lançamento neste mês'}</h4>
+          <h4>{hasFilters ? 'Nada encontrado' : isCustomRange ? 'Nenhum lançamento neste período' : 'Nenhum lançamento neste mês'}</h4>
           <p>{hasFilters ? 'Tente ajustar ou limpar os filtros.' : 'Registre sua primeira movimentação para começar.'}</p>
           {hasFilters ? (
             <button type="button" className="btn btn-secondary btn-sm" onClick={clearFilters}>Limpar filtros</button>
@@ -740,10 +779,16 @@ export function TransactionList({
             className="btn-delete-month"
             onClick={handleDeleteAllMonth}
             disabled={deletingMonth}
-            title={`Excluir permanentemente todos os ${entries.length} lançamentos deste mês`}
+            title={`Excluir permanentemente todos os ${entries.length} lançamentos deste ${isCustomRange ? 'período' : 'mês'}`}
           >
             <Trash2 size={15} />
-            <span>{deletingMonth ? 'Excluindo lançamentos...' : `Excluir todos os lançamentos do mês (${entries.length})`}</span>
+            <span>
+              {deletingMonth
+                ? 'Excluindo lançamentos...'
+                : isCustomRange
+                ? `Excluir todos os lançamentos do período (${entries.length})`
+                : `Excluir todos os lançamentos do mês (${entries.length})`}
+            </span>
           </button>
         </div>
       )}
@@ -752,6 +797,7 @@ export function TransactionList({
         <ReportModal
           entries={filtered}
           month={month}
+          customRange={customRange}
           accounts={accounts}
           onClose={() => setReportModalOpen(false)}
         />

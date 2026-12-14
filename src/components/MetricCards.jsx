@@ -2,28 +2,30 @@ import { ArrowDownRight, ArrowUpRight, PiggyBank, TrendingDown, TrendingUp } fro
 import { percentChange } from '../utils/formatters'
 import { Money, PrivacyToggle } from './ui'
 
-function Delta({ value, goodWhenUp }) {
+function Delta({ value, goodWhenUp, periodUnit = 'mês anterior' }) {
   if (value === null) return <span className="delta neutral">Sem base de comparação</span>
   const good = goodWhenUp ? value >= 0 : value <= 0
   const Icon = value >= 0 ? TrendingUp : TrendingDown
   return (
     <span className={`delta ${good ? 'good' : 'bad'}`}>
       <Icon size={13} />
-      {value > 0 ? '+' : ''}{value}% vs mês anterior
+      {value > 0 ? '+' : ''}{value}% vs {periodUnit}
     </span>
   )
 }
 
-export function MetricCards({ incomes, expenses, previousIncomes, previousExpenses }) {
+export function MetricCards({ incomes, expenses, previousIncomes, previousExpenses, customRange = null }) {
   const balance = incomes - expenses
   const usage = incomes > 0 ? Math.round((expenses / incomes) * 100) : null
   const savingsRate = incomes > 0 ? Math.round((balance / incomes) * 100) : null
+  const isCustom = Boolean(customRange?.from && customRange?.to)
+  const periodUnit = isCustom ? 'período anterior' : 'mês anterior'
 
   return (
     <section className="metrics">
       <article className={`metric-hero ${balance < 0 ? 'negative' : ''}`}>
         <div className="metric-hero-top">
-          <span>Saldo do mês</span>
+          <span>{isCustom ? 'Saldo do período' : 'Saldo do mês'}</span>
           <PrivacyToggle className="on-dark" size={20} />
         </div>
         <strong className="metric-hero-value"><Money value={balance} /></strong>
@@ -40,14 +42,14 @@ export function MetricCards({ incomes, expenses, previousIncomes, previousExpens
           <span className="metric-icon tone-income"><ArrowUpRight size={18} /></span>
           <span className="metric-label">Entradas</span>
           <strong className="metric-value"><Money value={incomes} /></strong>
-          <Delta value={percentChange(incomes, previousIncomes)} goodWhenUp />
+          <Delta value={percentChange(incomes, previousIncomes)} goodWhenUp periodUnit={periodUnit} />
         </article>
 
         <article className="metric-tile">
           <span className="metric-icon tone-expense"><ArrowDownRight size={18} /></span>
           <span className="metric-label">Saídas</span>
           <strong className="metric-value"><Money value={expenses} /></strong>
-          <Delta value={percentChange(expenses, previousExpenses)} goodWhenUp={false} />
+          <Delta value={percentChange(expenses, previousExpenses)} goodWhenUp={false} periodUnit={periodUnit} />
         </article>
 
         <article className="metric-tile">

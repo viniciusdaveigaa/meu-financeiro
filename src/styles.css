@@ -10328,6 +10328,7 @@ button.withdraw-link:hover {
 }
 
 .donut-filter-link {
+  pointer-events: auto;
   margin-top: 4px;
   display: inline-flex;
   align-items: center;
@@ -10760,5 +10761,631 @@ button.withdraw-link:hover {
     justify-content: stretch;
   }
 }
+
+/* =========================================================
+   UNIFICAÇÃO DOS BOTÕES X (FECHAR) EM TODAS AS MODAIS E GUIAS
+   ========================================================= */
+.modal-head {
+  gap: 12px;
+}
+
+.icon-btn-close,
+.modal-close-btn,
+.btn-icon-close,
+.btn-close-subtle,
+.modal-head > .icon-btn[aria-label*="Fechar"] {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  margin: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-light, #e2e8f0);
+  background: var(--bg-subtle, #f8fafc);
+  color: var(--text-muted, #64748b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+
+.icon-btn-close:hover:not(:disabled),
+.modal-close-btn:hover:not(:disabled),
+.btn-icon-close:hover:not(:disabled),
+.btn-close-subtle:hover:not(:disabled),
+.modal-head > .icon-btn[aria-label*="Fechar"]:hover:not(:disabled) {
+  background: rgba(16, 56, 47, 0.08);
+  color: var(--text-main, #0f172a);
+  border-color: rgba(16, 56, 47, 0.24);
+  transform: scale(1.03);
+}
+
+.icon-btn-close:active:not(:disabled),
+.modal-close-btn:active:not(:disabled),
+.btn-icon-close:active:not(:disabled),
+.btn-close-subtle:active:not(:disabled),
+.modal-head > .icon-btn[aria-label*="Fechar"]:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.icon-btn-close:focus-visible,
+.modal-close-btn:focus-visible,
+.btn-icon-close:focus-visible,
+.btn-close-subtle:focus-visible {
+  outline: 2px solid var(--emerald-500, #10b981);
+  outline-offset: 2px;
+}
+
+.icon-btn-close:disabled,
+.modal-close-btn:disabled,
+.btn-icon-close:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.icon-btn-close svg,
+.modal-close-btn svg,
+.btn-icon-close svg,
+.btn-close-subtle svg {
+  display: block;
+  pointer-events: none;
+}
+
+/* =========================================================
+   FILTRO POR BANCO COMPLETO & VÍNCULO CARTÃO -> CONTA
+   ========================================================= */
+.afp-popover {
+  min-width: 280px;
+  max-width: min(340px, calc(100vw - 24px));
+}
+
+.afp-options-scroll {
+  max-height: 310px;
+}
+
+.afp-bank-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 0;
+}
+
+.afp-bank-group + .afp-bank-group {
+  border-top: 1px dashed var(--border-light, #e2e8f0);
+  margin-top: 3px;
+  padding-top: 6px;
+}
+
+.afp-option-bank {
+  background: rgba(16, 56, 47, 0.025);
+}
+
+.afp-option-bank:hover {
+  background: var(--bg-subtle, #f8fafc);
+}
+
+.afp-option-bank.selected {
+  background: var(--emerald-50, #f0fdf4);
+}
+
+.afp-bank-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.afp-bank-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--emerald-50, #ecfdf5);
+  color: var(--emerald-700, #164e40);
+  border: 1px solid rgba(16, 56, 47, 0.14);
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.afp-bank-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-light, #e2e8f0);
+}
+
+.afp-option-child {
+  padding: 6px 8px;
+}
+
+.afp-option-child .afp-option-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.afp-option-child .afp-option-text small {
+  font-size: 11px;
+}
+
+.acc-parent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--emerald-50, #ecfdf5);
+  color: var(--emerald-800, #164e40);
+  border: 1px solid rgba(16, 56, 47, 0.14);
+  font-size: 10.5px;
+  font-weight: 600;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.acc-parent-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acc-parent-pill svg {
+  flex-shrink: 0;
+}
+
+.account-debit-hint-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0369a1;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.account-debit-hint-box svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* =========================================================
+   FILTRO DE PERÍODO PERSONALIZADO (MONTH PICKER)
+   ========================================================= */
+.mp-trigger.is-custom {
+  background: var(--emerald-50, #f0fdf4);
+  color: var(--emerald-800, #164e40);
+  box-shadow: inset 0 0 0 1px rgba(16, 56, 47, 0.14);
+}
+
+.mp-popover {
+  width: 312px;
+  max-width: calc(100vw - 24px);
+}
+
+.mp-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  background: var(--bg-subtle, #f4f7f5);
+  border: 1px solid var(--border-light, #e2e8f0);
+  border-radius: 10px;
+  padding: 3px;
+  margin-bottom: 14px;
+}
+
+.mp-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.mp-mode-tab:hover {
+  color: var(--text-main, #0f172a);
+}
+
+.mp-mode-tab.active {
+  background: #ffffff;
+  color: var(--emerald-800, #10382f);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.mp-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mp-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.mp-preset-chip {
+  padding: 6px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light, #e2e8f0);
+  background: var(--bg-subtle, #f8fafc);
+  color: var(--text-main, #1e293b);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.mp-preset-chip:hover {
+  background: #edf2ed;
+  border-color: var(--border-hover, #cbd5e1);
+}
+
+.mp-preset-chip.active {
+  background: var(--emerald-800, #10382f);
+  color: #ffffff;
+  border-color: var(--emerald-800, #10382f);
+}
+
+.mp-date-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mp-date-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mp-date-field span {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted, #64748b);
+}
+
+.mp-date-field input[type="date"] {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hover, #cbd5e1);
+  background: #ffffff;
+  color: var(--text-main, #0f172a);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+.mp-date-field input[type="date"]:focus {
+  outline: none;
+  border-color: var(--emerald-600, #1f9d6b);
+  box-shadow: 0 0 0 3px rgba(31, 157, 107, 0.14);
+}
+
+.mp-range-summary {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--emerald-700, #164e40);
+  text-align: center;
+  background: var(--emerald-50, #f0fdf4);
+  padding: 5px 8px;
+  border-radius: 7px;
+}
+
+.mp-range-error {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: center;
+}
+
+.mp-custom-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-light, #e2e8f0);
+}
+
+.mp-custom-actions .btn {
+  flex: 1;
+  justify-content: center;
+  min-height: 36px;
+}
+
+/* =========================================================
+   REVISÃO COMPLETA DE RESPONSIVIDADE MOBILE (SEM OVERFLOW)
+   ========================================================= */
+html,
+body,
+.app-shell-modern {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
+.report-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.report-title-group,
+.import-title-group {
+  min-width: 0;
+  flex: 1;
+}
+
+.report-title-text {
+  min-width: 0;
+  flex: 1;
+}
+
+@media (max-width: 768px) {
+  .user-dropdown-card {
+    width: min(260px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+  }
+
+  /* Garante que TODAS as modais funcionem como bottom-sheet full-width no celular */
+  .csv-import-sheet,
+  .report-modal-sheet,
+  .withdraw-savings-sheet,
+  .theme-modal-sheet,
+  .recurring-adjust-sheet,
+  .consent-modal-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(92dvh - env(safe-area-inset-top, 0px));
+    border-radius: 20px 20px 0 0;
+    padding: 14px 14px calc(20px + env(safe-area-inset-bottom, 14px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .csv-import-sheet .import-body,
+  .withdraw-savings-sheet .withdraw-modal-body,
+  .theme-modal-sheet .theme-modal-body,
+  .recurring-adjust-sheet .modal-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .csv-import-sheet .modal-head,
+  .report-modal-sheet .modal-head,
+  .withdraw-savings-sheet .modal-head,
+  .recurring-adjust-sheet .modal-head {
+    flex-shrink: 0;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-light, #e2e8f0);
+    align-items: center;
+  }
+
+  .report-modal-sheet .modal-head {
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+
+  .report-title-group {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .report-title-text h3,
+  .import-title-group h3 {
+    font-size: 15px;
+    line-height: 1.25;
+  }
+
+  .report-title-text p,
+  .import-title-group p {
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+
+  .report-head-actions {
+    flex-shrink: 0;
+  }
+
+  .report-document-header {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .report-meta-info {
+    text-align: left;
+  }
+
+  .report-data-table {
+    min-width: 520px;
+  }
+
+  .withdraw-box-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px 14px;
+  }
+
+  .banner-box-balance {
+    align-items: flex-start;
+  }
+
+  /* Popovers de filtro de banco e período personalizado 100% dentro da tela no mobile */
+  .mp-popover,
+  .afp-popover {
+    left: 0;
+    right: 0;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    max-height: 75dvh;
+    overflow-y: auto;
+    box-sizing: border-box;
+  }
+
+  .mp-date-inputs {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .mp-date-field input[type="date"] {
+    height: 44px;
+    font-size: 16px;
+    padding: 0 10px;
+  }
+
+  .mp-custom-actions .btn {
+    min-height: 42px;
+    font-size: 13px;
+  }
+
+  .afp-bank-children {
+    margin-left: 10px;
+    padding-left: 8px;
+  }
+
+  /* Botões de ação no cabeçalho do Extrato no celular */
+  .card-head-actions {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .card-head-actions .btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  .tx-bulk-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .tx-bulk-cat-select {
+    width: 100%;
+    min-height: 38px;
+    font-size: 14px;
+  }
+
+  /* Hub de contas e faturas em telas estreitas */
+  .fin-hub-tab,
+  .fin-hub-tab-btn {
+    flex: 0 0 auto;
+  }
+
+  .fin-invoice-top {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .fin-invoice-actions {
+    flex-wrap: wrap;
+  }
+
+  .fin-invoice-actions .btn {
+    min-width: 120px;
+    min-height: 36px;
+  }
+
+  .fin-bal-main strong {
+    font-size: clamp(14px, 4vw, 16.5px);
+  }
+
+  .fin-bal-month strong {
+    font-size: clamp(13px, 3.6vw, 14.5px);
+  }
+
+  .fin-wealth-info strong {
+    font-size: clamp(15px, 4.5vw, 18px);
+  }
+
+  .account-row-item {
+    align-items: flex-start;
+  }
+
+  .acc-info small,
+  .acc-dates-text {
+    white-space: normal;
+  }
+
+  /* Controles de gráfico sem overflow em telas <= 380px */
+  .chart-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chart-controls .segmented {
+    max-width: 100%;
+  }
+
+  /* Diálogos de confirmação/alerta confortáveis no mobile */
+  .dialog-box {
+    width: calc(100vw - 24px);
+    max-width: 440px;
+    max-height: 88dvh;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 400px) {
+  .mp-presets {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .fin-bank-balances {
+    grid-template-columns: 1fr;
+  }
+
+  .fin-bal-month {
+    border-left: none;
+    border-top: 1px solid var(--border-light, #e2e8f0);
+    padding-left: 0;
+    padding-top: 8px;
+  }
+}
+
 
 
