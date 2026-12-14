@@ -172,6 +172,23 @@ export function isParentColumnMissingError(error) {
   return (code === '42703' || code === 'PGRST204') && msg.includes('parent_account_id')
 }
 
+export function isSavingsExternalColumnMissingError(error) {
+  if (!error) return false
+  const code = String(error.code || '')
+  const msg = String(error.message || '').toLowerCase()
+  return (
+    (code === '42703' || code === 'PGRST204') &&
+    (msg.includes('external_source') || msg.includes('external_id') || msg.includes('last_synced_at'))
+  )
+}
+
+export function isSavingsTableMissingError(error) {
+  if (!error) return false
+  const code = String(error.code || '')
+  const msg = String(error.message || '').toLowerCase()
+  return code === '42P01' || code === 'PGRST205' || msg.includes('savings_boxes')
+}
+
 const BRAZIL_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Sao_Paulo',
   year: 'numeric',
@@ -487,17 +504,127 @@ export async function getPluggyInvestments(itemId, credentials) {
     const data = await pluggyAuthedFetch(`/investments${query}`, { credentials })
     const list = Array.isArray(data?.results) ? data.results : []
     return list
-      .map((inv) => ({
-        id: String(inv.id || ''),
-        name: String(inv.name || inv.code || 'Investimento').trim(),
-        type: String(inv.type || inv.subtype || '').trim(),
-        balance: Number(inv.balance ?? inv.amount ?? 0) || 0
-      }))
+      .map((inv) => {
+        const rawBal = inv.balance ?? inv.amountWithdrawal ?? inv.amount ?? 0
+        const balance = Number(Number(rawBal).toFixed(2)) || 0
+        return {
+          id: String(inv.id || ''),
+          name: String(inv.name || inv.code || 'Investimento').trim(),
+          type: String(inv.type || inv.subtype || '').trim(),
+          subtype: String(inv.subtype || '').trim(),
+          institution: String(inv.institution?.name || '').trim(),
+          balance
+        }
+      })
       .filter((inv) => inv.balance > 0.005)
       .sort((a, b) => b.balance - a.balance)
   } catch {
     return []
   }
+}
+
+function cleanSavingsInvestmentName(rawName = '', connectorName = '') {
+  let text = String(rawName || '').replace(/\s+/g, ' ').trim()
+  text = text
+    .replace(/\s*-\s*SOCIEDADE DE CR[EÉ]DITO,\s*FINANCIAMENTO E INVESTIMENTO/gi, '')
+    .replace(/\s*-\s*INSTITUI[CÇ][AÃ]O DE PAGAMENTO/gi, '')
+    .replace(/\s*-\s*BANCO M[UÚ]LTIPLO/gi, '')
+    .replace(/\bS\.?\s*A\.?\b/gi, '')
+    .replace(/\s+-\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+
+  const norm = normalizeText(text)
+  const connNorm = normalizeText(connectorName)
+
+  // Lotes genéricos de CDB/RDB do Nubank correspondem às Caixinhas / Dinheiro Guardado do Nubank
+  if (
+    (norm.includes('nu financeira') || norm.includes('nu pagamentos') || connNorm.includes('nubank')) &&
+    (norm.includes('cdb') || norm.includes('rdb')) &&
+    !norm.includes('caixinha')
+  ) {
+    return 'Caixinha Nubank (RDB)'
+  }
+
+  if (
+    (norm.includes('mercado pago') || connNorm.includes('mercado pago')) &&
+    (norm.includes('reservado') || norm.includes('cofrinho') || norm.includes('cdb')) &&
+    !norm.includes('caixinha')
+  ) {
+    return 'Caixinha Mercado Pago'
+  }
+
+  if (!text) {
+    const bankLabel = connectorName && !isMeuPluggyConnector(connectorName) ? connectorName.trim() : 'Open Finance'
+    return `Caixinha ${bankLabel}`.slice(0, 60).trim()
+  }
+
+  return text.length > 60 ? text.slice(0, 60).trim() : text
+}
+
+function slugifyExternalKey(value = '') {
+  return normalizeText(value)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64) || 'reserva'
+}
+
+/**
+ * Consolida investimentos ativos (/investments) e saldos reservados (bankData.reservedBalances)
+ * em rascunhos limpos de Caixinhas de Reserva (1 caixinha por produto/reserva, sem lotes duplicados).
+ */
+export function buildPluggySavingsBoxDrafts({
+  investments = [],
+  pluggyAccounts = [],
+  connectorName = '',
+  itemId = ''
+}) {
+  const rawItems = []
+
+  for (const inv of investments || []) {
+    const bal = Number(inv?.balance) || 0
+    if (bal <= 0.005) continue
+    rawItems.push({
+      name: cleanSavingsInvestmentName(inv.name, connectorName),
+      balance: bal
+    })
+  }
+
+  for (const acc of pluggyAccounts || []) {
+    const reserved =
+      (Array.isArray(acc?.bankData?.reservedBalances) && acc.bankData.reservedBalances) ||
+      (Array.isArray(acc?.reservedBalances) && acc.reservedBalances) ||
+      []
+    for (const resItem of reserved) {
+      const bal = Number(resItem?.balance ?? resItem?.amount ?? 0) || 0
+      if (bal <= 0.005) continue
+      const label = resItem?.name || resItem?.title || `Reserva ${acc.marketingName || acc.name || ''}`
+      rawItems.push({
+        name: cleanSavingsInvestmentName(label, connectorName),
+        balance: bal
+      })
+    }
+  }
+
+  const grouped = new Map()
+  for (const item of rawItems) {
+    const key = normalizeText(item.name)
+    if (!key) continue
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        name: item.name,
+        balance: Number(item.balance.toFixed(2)),
+        lotsCount: 1,
+        externalId: `pluggy:${itemId}:${slugifyExternalKey(item.name)}`
+      })
+    } else {
+      const existing = grouped.get(key)
+      existing.balance = Number((existing.balance + item.balance).toFixed(2))
+      existing.lotsCount += 1
+    }
+  }
+
+  return Array.from(grouped.values()).sort((a, b) => b.balance - a.balance)
 }
 
 export async function getPluggyCreditCardBills(accountId, credentials) {

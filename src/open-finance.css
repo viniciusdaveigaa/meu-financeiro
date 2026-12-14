@@ -617,6 +617,14 @@
   color: var(--text-main);
 }
 
+.of-inv-sync-note {
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-light, rgba(16, 56, 47, 0.1));
+  font-size: 0.72rem;
+  color: var(--emerald-700, #164e40);
+  font-weight: 600;
+}
+
 /* Mapeamento de contas */
 .of-mapping-panel {
   padding: 12px 14px;

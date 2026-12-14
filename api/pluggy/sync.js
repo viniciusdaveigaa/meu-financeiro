@@ -3,6 +3,7 @@ import {
   addDaysIso,
   assertItemOwnership,
   buildLocalAccountDraft,
+  buildPluggySavingsBoxDrafts,
   classifyPluggyAccount,
   daysAgoBrazilIso,
   getPluggyAccounts,
@@ -17,6 +18,8 @@ import {
   isParentColumnMissingError,
   isPluggyAccountSupported,
   isProbableManualDuplicate,
+  isSavingsExternalColumnMissingError,
+  isSavingsTableMissingError,
   isValidItemId,
   mapPluggyTransaction,
   readJsonBody,
@@ -182,6 +185,139 @@ async function resolveOrCreateLocalAccount({
   if (res.error) throw res.error
   existingAccounts.push(res.data)
   return { account: res.data, created: true, balanceMigrationRecommended }
+}
+
+function normalizeBoxKey(name = '') {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+async function syncPluggySavingsBoxes({
+  supabase,
+  userId,
+  drafts = [],
+  todayDate,
+  nowIso
+}) {
+  if (!Array.isArray(drafts) || drafts.length === 0) {
+    return { syncedCount: 0, createdCount: 0, boxes: [] }
+  }
+
+  const [boxesRes, contribsRes] = await Promise.all([
+    supabase.from('savings_boxes').select('*').order('created_at'),
+    supabase.from('savings_contributions').select('id, box_id, amount, type')
+  ])
+
+  if (boxesRes.error || contribsRes.error) {
+    if (isSavingsTableMissingError(boxesRes.error) || isSavingsTableMissingError(contribsRes.error)) {
+      return { syncedCount: 0, createdCount: 0, boxes: [] }
+    }
+    // Nunca interrompe a sincronização bancária principal por erro secundário nas caixinhas
+    return { syncedCount: 0, createdCount: 0, boxes: [] }
+  }
+
+  const existingBoxes = [...(boxesRes.data || [])]
+  const balanceByBoxId = new Map()
+  for (const row of contribsRes.data || []) {
+    const signed = row.type === 'withdrawal' ? -Number(row.amount || 0) : Number(row.amount || 0)
+    balanceByBoxId.set(row.box_id, Number(((balanceByBoxId.get(row.box_id) || 0) + signed).toFixed(2)))
+  }
+
+  let createdCount = 0
+  let syncedCount = 0
+  const syncedBoxes = []
+
+  for (const draft of drafts) {
+    let matched =
+      existingBoxes.find(
+        (b) => b.external_source === 'pluggy' && b.external_id === draft.externalId
+      ) ||
+      existingBoxes.find((b) => normalizeBoxKey(b.name) === normalizeBoxKey(draft.name)) ||
+      null
+
+    let created = false
+
+    if (!matched) {
+      let insertRes = await supabase
+        .from('savings_boxes')
+        .insert({
+          user_id: userId,
+          name: draft.name,
+          external_source: 'pluggy',
+          external_id: draft.externalId,
+          last_synced_at: nowIso
+        })
+        .select()
+        .single()
+
+      if (isSavingsExternalColumnMissingError(insertRes.error)) {
+        insertRes = await supabase
+          .from('savings_boxes')
+          .insert({
+            user_id: userId,
+            name: draft.name
+          })
+          .select()
+          .single()
+      }
+
+      if (insertRes.error || !insertRes.data) continue
+      matched = insertRes.data
+      existingBoxes.push(matched)
+      created = true
+      createdCount += 1
+    } else {
+      const updatePatch = {
+        external_source: 'pluggy',
+        external_id: draft.externalId,
+        last_synced_at: nowIso
+      }
+      const updateRes = await supabase
+        .from('savings_boxes')
+        .update(updatePatch)
+        .eq('id', matched.id)
+      if (updateRes.error && !isSavingsExternalColumnMissingError(updateRes.error)) {
+        // Ignora erro não-crítico na atualização de metadados
+      }
+    }
+
+    const currentBalance = Number((balanceByBoxId.get(matched.id) || 0).toFixed(2))
+    const targetBalance = Number(draft.balance.toFixed(2))
+    const delta = Number((targetBalance - currentBalance).toFixed(2))
+
+    if (Math.abs(delta) >= 0.01) {
+      const contribRow = {
+        box_id: matched.id,
+        user_id: userId,
+        amount: Math.abs(delta),
+        date: todayDate,
+        type: delta > 0 ? 'deposit' : 'withdrawal'
+      }
+      let contribRes = await supabase.from('savings_contributions').insert(contribRow)
+      if (contribRes.error && delta > 0 && String(contribRes.error.message || '').toLowerCase().includes('type')) {
+        const { type: _removed, ...withoutType } = contribRow
+        contribRes = await supabase.from('savings_contributions').insert(withoutType)
+      }
+      if (!contribRes.error) {
+        balanceByBoxId.set(matched.id, targetBalance)
+      }
+    }
+
+    syncedCount += 1
+    syncedBoxes.push({
+      id: matched.id,
+      name: matched.name,
+      balance: targetBalance,
+      lotsCount: draft.lotsCount,
+      created
+    })
+  }
+
+  return { syncedCount, createdCount, boxes: syncedBoxes }
 }
 
 async function fetchExistingExternalMap(supabase) {
@@ -591,8 +727,22 @@ export default async function handler(req, res) {
       })
     }
 
+    const savingsDrafts = buildPluggySavingsBoxDrafts({
+      investments,
+      pluggyAccounts,
+      connectorName,
+      itemId
+    })
+    const savingsSyncResult = await syncPluggySavingsBoxes({
+      supabase,
+      userId: user.id,
+      drafts: savingsDrafts,
+      todayDate: dateTo,
+      nowIso
+    })
+
     const investmentsTotal = Number(
-      investments.reduce((sum, inv) => sum + (Number(inv.balance) || 0), 0).toFixed(2)
+      savingsDrafts.reduce((sum, box) => sum + (Number(box.balance) || 0), 0).toFixed(2)
     )
 
     const summary = {
@@ -603,9 +753,12 @@ export default async function handler(req, res) {
       totalFetched,
       createdAccountsCount,
       accountsCount: accountDetails.length,
-      investmentsCount: investments.length,
+      investmentsCount: savingsDrafts.length,
       investmentsTotal,
       investments: investments.slice(0, 20),
+      savingsBoxesSyncedCount: savingsSyncResult.syncedCount,
+      savingsBoxesCreatedCount: savingsSyncResult.createdCount,
+      syncedSavingsBoxes: savingsSyncResult.boxes,
       dateFrom,
       dateTo,
       itemStatus,

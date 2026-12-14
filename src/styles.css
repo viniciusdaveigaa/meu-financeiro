@@ -11413,5 +11413,350 @@ body,
   }
 }
 
+/* =========================================================
+   CAIXINHAS OPEN FINANCE + EDIÇÃO INLINE
+   ========================================================= */
+.box-icon-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.box-of-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--emerald-50, #ecfdf5);
+  color: var(--emerald-800, #164e40);
+  border: 1px solid rgba(16, 56, 47, 0.14);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.box-inline-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-subtle, #f8fafc);
+  border: 1px solid var(--border-light, #e2e8f0);
+  margin: 8px 0;
+}
+
+.box-inline-edit-form .field {
+  margin-bottom: 0;
+}
+
+.box-inline-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.guide-quick-action,
+.guide-hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* =========================================================
+   CORREÇÃO DEFINITIVA DE OVERFLOW E LAYOUT NO CELULAR
+   ========================================================= */
+.app-main-content,
+.tab-dashboard-layout,
+.view-section-full,
+.planning-view-wrapper,
+.planning-subtab-content,
+.card,
+.fin-hub-section,
+.fin-hub-block,
+.fin-invoice-card,
+.fin-bank-card,
+.fin-wealth-card,
+.advanced-card,
+.advanced-subcol,
+.saving-box-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+@media (max-width: 768px) {
+  .app-main-content {
+    width: 100%;
+    overflow-x: clip;
+  }
+
+  /* Força minmax(0, 1fr) em todas as grades mobile para nenhum texto/select longo estourar a tela */
+  .metrics,
+  .dashboard-analytics-grid,
+  .advanced-split-grid,
+  .account-form-grid,
+  .card-dates-grid,
+  .fin-cards-grid,
+  .fin-hub-cards-grid,
+  .fin-accounts-grid,
+  .fin-wealth-grid,
+  .savings-cards-grid,
+  .budget-cards-grid,
+  .budget-edit-grid,
+  .new-box-grid,
+  .guide-cards-grid,
+  .formula-cards-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  /* Hub de Contas, Faturas e Patrimônio 100% contido no viewport */
+  .fin-hub-section {
+    width: 100%;
+    padding: 14px 12px;
+    overflow: hidden;
+  }
+
+  .fin-hub-title-group {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .fin-hub-title-group .card-title {
+    font-size: 16.5px;
+    line-height: 1.28;
+    overflow-wrap: break-word;
+    white-space: normal;
+  }
+
+  .fin-hub-Controls,
+  .fin-hub-tabs,
+  .fin-transfer-quick-btn,
+  .fin-block-subhead {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .fin-bank-card,
+  .fin-invoice-card,
+  .fin-wealth-card {
+    width: 100%;
+    padding: 13px 12px;
+    overflow: hidden;
+  }
+
+  .fin-bank-top,
+  .fin-invoice-top {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .fin-acc-identity {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .fin-acc-meta {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .fin-acc-meta strong {
+    display: block;
+    font-size: 13.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  .fin-acc-meta small {
+    display: block;
+    white-space: normal;
+    overflow-wrap: break-word;
+    font-size: 11px;
+  }
+
+  .fin-bank-balances {
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .fin-wealth-info small {
+    overflow-wrap: break-word;
+  }
+
+  /* Aba Contas / Cartões / Recorrências sem vazamento horizontal */
+  .advanced-card {
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .advanced-subcol,
+  .accounts-list,
+  .recurring-list,
+  .account-add-box,
+  .account-edit-box,
+  .account-row-item,
+  .recurring-row-card,
+  .account-form-header,
+  .account-form-title-group,
+  .account-form-title-group > div,
+  .subcol-head,
+  .subcol-desc,
+  .text-empty-hint {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .account-form-title,
+  .account-form-subtitle,
+  .subcol-desc,
+  .field-hint,
+  .text-empty-hint {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  .account-form-field {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .account-form-field input,
+  .account-form-field select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    text-overflow: ellipsis;
+  }
+
+  /* Extrato e Últimos Lançamentos no celular: cabeçalho alinhado e metadados legíveis */
+  .tx-card.is-compact .card-head {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tx-card.is-compact .card-head .btn {
+    flex-shrink: 0;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+
+  .tx-row {
+    padding: 10px 6px;
+    gap: 6px;
+  }
+
+  .tx-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  /* Oculta rótulos secundários redundantes no celular para não esmagar Categoria e Conta */
+  .tx-meta .tx-neutral {
+    display: none;
+  }
+
+  .tx-meta > span:first-child {
+    flex: 0 0 auto;
+    max-width: 44%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tx-account {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 56%;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .tx-account > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  /* Central de Ajuda no celular: botões alinhados */
+  .guide-quick-action,
+  .guide-hero-actions {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    gap: 8px;
+  }
+
+  .guide-quick-action .btn,
+  .guide-hero-actions .btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 40px;
+  }
+
+  /* Histórico de Atualizações (Novidades) como bottom-sheet alinhado em 100% da largura */
+  .news-history-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    border-radius: 20px 20px 0 0;
+    max-height: calc(92dvh - env(safe-area-inset-top, 0px));
+  }
+
+  .news-history-header {
+    align-items: center;
+  }
+
+  .history-head-left {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .history-head-left > div {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .history-head-left .eyebrow,
+  .history-head-left h2 {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .category-filter-pills {
+    padding-right: 14px;
+  }
+}
+
 
 

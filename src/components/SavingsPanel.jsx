@@ -6,6 +6,8 @@ import {
   Check,
   CheckCircle2,
   Info,
+  Landmark,
+  Pencil,
   PiggyBank,
   Plus,
   ShieldCheck,
@@ -29,7 +31,7 @@ let savingsCache = null
 export const prefetchSavings = async () => {
   try {
     const [boxResult, contributionResult] = await Promise.all([
-      supabase.from('savings_boxes').select('id, name, target_amount, created_at').order('created_at'),
+      supabase.from('savings_boxes').select('*').order('created_at'),
       supabase.from('savings_contributions').select('id, box_id, amount, date, type')
     ])
 
@@ -56,6 +58,8 @@ export function SavingsPanel({ userId, accounts = [] }) {
   const [ready, setReady] = useState(true)
   const [creating, setCreating] = useState(false)
   const [openNew, setOpenNew] = useState(false)
+  const [editingBox, setEditingBox] = useState(null)
+  const [savingBoxEdit, setSavingBoxEdit] = useState(false)
 
   // Estados para modal de retirada
   const [withdrawingBox, setWithdrawingBox] = useState(null)
@@ -71,7 +75,7 @@ export function SavingsPanel({ userId, accounts = [] }) {
         setLoading(true)
       }
       const [boxResult, contributionResult] = await Promise.all([
-        supabase.from('savings_boxes').select('id, name, target_amount, created_at').order('created_at'),
+        supabase.from('savings_boxes').select('*').order('created_at'),
         supabase.from('savings_contributions').select('id, box_id, amount, date, type')
       ])
 
@@ -128,6 +132,34 @@ export function SavingsPanel({ userId, accounts = [] }) {
     setName('')
     setTarget('')
     setOpenNew(false)
+    window.dispatchEvent(new Event('finance-data-changed'))
+    load()
+  }
+
+  const saveBoxEdit = async (e) => {
+    e.preventDefault()
+    if (!editingBox || !editingBox.name.trim()) return
+    const parsedTarget =
+      editingBox.target_input !== '' && Number(editingBox.target_input) > 0
+        ? Number(editingBox.target_input)
+        : null
+
+    setSavingBoxEdit(true)
+    const { error } = await supabase
+      .from('savings_boxes')
+      .update({
+        name: editingBox.name.trim(),
+        target_amount: parsedTarget
+      })
+      .eq('id', editingBox.id)
+    setSavingBoxEdit(false)
+
+    if (error) {
+      return dialog.alert(error.message, { title: 'Não foi possível atualizar a caixinha' })
+    }
+
+    setEditingBox(null)
+    window.dispatchEvent(new Event('finance-data-changed'))
     load()
   }
 
@@ -458,10 +490,33 @@ export function SavingsPanel({ userId, accounts = [] }) {
             return (
               <div key={box.id} className="saving-box-card">
                 <div className="box-card-top">
-                  <div className="box-icon-tag">
-                    <PiggyBank size={20} />
+                  <div className="box-icon-group">
+                    <div className="box-icon-tag">
+                      <PiggyBank size={20} />
+                    </div>
+                    {box.external_source === 'pluggy' && (
+                      <span className="box-of-pill" title="Saldo sincronizado automaticamente via Open Finance (Pluggy)">
+                        <Landmark size={11} />
+                        <span>Open Finance</span>
+                      </span>
+                    )}
                   </div>
                   <div className="box-card-header-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() =>
+                        setEditingBox({
+                          id: box.id,
+                          name: box.name,
+                          target_input: box.target_amount ? String(box.target_amount) : ''
+                        })
+                      }
+                      aria-label={`Editar caixinha ${box.name}`}
+                      title="Editar nome ou meta"
+                    >
+                      <Pencil size={14} />
+                    </button>
                     <button
                       type="button"
                       className="icon-btn danger"
@@ -474,26 +529,72 @@ export function SavingsPanel({ userId, accounts = [] }) {
                   </div>
                 </div>
 
-                <div className="box-card-info">
-                  <h4 className="box-name">{box.name}</h4>
-                  <div className="box-saved-val">
-                    <Money value={savedInBox} />
-                  </div>
-
-                  {targetAmount ? (
-                    <div className="box-target-block">
-                      <div className="box-target-labels">
-                        <small>Meta: <Money value={targetAmount} /></small>
-                        <small className="pct">{Math.round(progress)}%</small>
-                      </div>
-                      <div className="bar-track">
-                        <i style={{ width: `${progress}%`, background: 'var(--brand-accent, var(--emerald-600, #1f9d6b))' }} />
-                      </div>
+                {editingBox?.id === box.id ? (
+                  <form onSubmit={saveBoxEdit} className="box-inline-edit-form">
+                    <label className="field">
+                      <span>Nome da caixinha</span>
+                      <input
+                        type="text"
+                        required
+                        maxLength={60}
+                        value={editingBox.name}
+                        onChange={(e) => setEditingBox({ ...editingBox, name: e.target.value })}
+                        disabled={savingBoxEdit}
+                        autoFocus
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Meta de economia (R$, opcional)</span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="0.01"
+                        placeholder="Ex.: 5000"
+                        value={editingBox.target_input}
+                        onChange={(e) => setEditingBox({ ...editingBox, target_input: e.target.value })}
+                        disabled={savingBoxEdit}
+                      />
+                    </label>
+                    <div className="box-inline-edit-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => setEditingBox(null)}
+                        disabled={savingBoxEdit}
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn btn-primary btn-xs"
+                        disabled={savingBoxEdit || !editingBox.name.trim()}
+                      >
+                        <Check size={13} /> {savingBoxEdit ? 'Salvando...' : 'Salvar'}
+                      </button>
                     </div>
-                  ) : (
-                    <small className="box-no-target">Sem meta definida</small>
-                  )}
-                </div>
+                  </form>
+                ) : (
+                  <div className="box-card-info">
+                    <h4 className="box-name">{box.name}</h4>
+                    <div className="box-saved-val">
+                      <Money value={savedInBox} />
+                    </div>
+
+                    {targetAmount ? (
+                      <div className="box-target-block">
+                        <div className="box-target-labels">
+                          <small>Meta: <Money value={targetAmount} /></small>
+                          <small className="pct">{Math.round(progress)}%</small>
+                        </div>
+                        <div className="bar-track">
+                          <i style={{ width: `${progress}%`, background: 'var(--brand-accent, var(--emerald-600, #1f9d6b))' }} />
+                        </div>
+                      </div>
+                    ) : (
+                      <small className="box-no-target">Sem meta definida</small>
+                    )}
+                  </div>
+                )}
 
                 {/* Área de Ações: Guardar e Retirar */}
                 <div className="box-contribute-form">

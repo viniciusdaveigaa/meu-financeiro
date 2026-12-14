@@ -6,6 +6,15 @@ const STORAGE_READS_PREFIX = 'sc_read_updates'
 // Registros reais e fidedignos das atualizações efetivamente implementadas no sistema
 export const INITIAL_UPDATES_SEED = [
   {
+    id: 'seed-upd-pluggy-auto-savings-boxes',
+    title: 'Criação Automática de Caixinhas via Open Finance e Ajustes no Celular',
+    description: 'Os investimentos e reservas do Nubank/Open Finance agora criam e sincronizam automaticamente Caixinhas reais em Caixinhas de Reserva (com saldo atualizado no Patrimônio Total e edição de nome/meta). Também corrigimos cortes horizontais nas telas de Contas, Hub de Faturas, Histórico de Atualizações, Ajuda e metadados do Extrato no celular.',
+    category: 'feature',
+    version: '2.5.1',
+    published_at: '2026-12-13T22:30:00-03:00',
+    is_published: true
+  },
+  {
     id: 'seed-upd-custom-date-range-filter',
     title: 'Filtro de Período Personalizado (Data Início e Data Fim)',
     description: 'O seletor de datas agora conta com a aba Personalizado para filtrar movimentações entre qualquer data inicial e data final, além de atalhos rápidos (7, 15, 30, 90 dias, Mês atual e Este ano). Funciona de forma integrada na Visão Geral, Extrato, gráficos e relatórios CSV/PDF.',

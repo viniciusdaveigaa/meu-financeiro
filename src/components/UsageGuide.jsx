@@ -418,7 +418,6 @@ export function UsageGuide({
                 type="button"
                 className="btn btn-secondary"
                 onClick={onNewTransaction}
-                style={{ marginLeft: 8 }}
               >
                 + Novo Lançamento
               </button>

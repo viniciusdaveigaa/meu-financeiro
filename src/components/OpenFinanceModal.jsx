@@ -566,8 +566,10 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                     <p className="of-result-investments">
                       <PiggyBank size={14} />
                       <span>
-                        Investimentos / Caixinhas:{' '}
+                        Caixinhas / Investimentos:{' '}
                         <strong>{formatMoney(lastResult.summary.investmentsTotal)}</strong>
+                        {lastResult.summary?.savingsBoxesSyncedCount > 0 &&
+                          ` • ${lastResult.summary.savingsBoxesSyncedCount} sincronizada(s) em Caixinhas de Reserva`}
                       </span>
                     </p>
                   )}
@@ -829,6 +831,9 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                                     <strong className="of-inv-val">{formatMoney(inv.balance)}</strong>
                                   </li>
                                 ))}
+                                <li className="of-inv-sync-note">
+                                  <span>Sincronizado automaticamente com Caixinhas de Reserva</span>
+                                </li>
                               </ul>
                             )}
                           </div>
