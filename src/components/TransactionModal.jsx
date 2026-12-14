@@ -243,7 +243,7 @@ export function TransactionModal({
         if (event.target === event.currentTarget && !saving) onClose()
       }}
     >
-      <div className="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="tx-modal-title">
+      <div className="modal-sheet tx-modal-sheet" role="dialog" aria-modal="true" aria-labelledby="tx-modal-title">
         <span className="sheet-handle" aria-hidden="true" />
         <header className="modal-head">
           <div>
@@ -709,6 +709,7 @@ export function TransactionModal({
                             className={`category-option ${selected ? 'selected' : ''}`}
                             style={{ '--cat-color': meta.color, '--cat-bg': meta.bg }}
                             onClick={() => set({ category })}
+                            title={meta.label}
                           >
                             <span className="category-option-icon">
                               <Icon size={16} />
@@ -845,7 +846,7 @@ export function TransactionModal({
                     )
                   })()}
 
-                  {lockedInstallment && (
+                  {editing && draft.installment_group_id && Number(draft.installment_total) > 1 && (
                     <div className="installment-scope-box">
                       <span className="scope-box-title">
                         <Layers size={14} /> Compra parcelada ({draft.installment_number}/{draft.installment_total}) — Onde aplicar alterações?

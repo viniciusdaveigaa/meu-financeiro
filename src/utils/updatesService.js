@@ -1,9 +1,55 @@
 import { supabase } from '../supabase'
+import { localISODate } from './formatters'
 
 const STORAGE_READS_PREFIX = 'sc_read_updates'
 
 // Registros reais e fidedignos das atualizações efetivamente implementadas no sistema
 export const INITIAL_UPDATES_SEED = [
+  {
+    id: 'seed-upd-custom-date-range-filter',
+    title: 'Filtro de Período Personalizado (Data Início e Data Fim)',
+    description: 'O seletor de datas agora conta com a aba Personalizado para filtrar movimentações entre qualquer data inicial e data final, além de atalhos rápidos (7, 15, 30, 90 dias, Mês atual e Este ano). Funciona de forma integrada na Visão Geral, Extrato, gráficos e relatórios CSV/PDF.',
+    category: 'feature',
+    version: '2.5.0',
+    published_at: '2026-12-13T21:55:00-03:00',
+    is_published: true
+  },
+  {
+    id: 'seed-upd-bank-full-filter-parent-link',
+    title: 'Filtro por Banco Completo e Vínculo de Cartões à Conta Bancária',
+    description: 'Agora você pode vincular cartões de crédito e débito à conta bancária principal na tela de Contas e filtrar uma instituição financeira por completo (conta + cartões juntos) ou individualmente na Visão Geral e no Extrato.',
+    category: 'feature',
+    version: '2.5.0',
+    published_at: '2026-12-13T21:45:00-03:00',
+    is_published: true
+  },
+  {
+    id: 'seed-upd-open-finance-dates-cards-fix',
+    title: 'Correção de Datas (Fuso Brasil), Fechamento de Fatura e Contas no Open Finance',
+    description: 'Corrigido o fuso horário das transações sincronizadas via Pluggy para o horário de Brasília, inferência e salvamento automático das datas de fechamento/vencimento pelas faturas, diferenciação de Conta Poupança e Cartão de Débito, além de correção retroativa pelo botão Reclassificar.',
+    category: 'fix',
+    version: '2.5.0',
+    published_at: '2026-12-13T21:35:00-03:00',
+    is_published: true
+  },
+  {
+    id: 'seed-upd-ui-open-finance-categories-mobile',
+    title: 'Novo Visual no Open Finance, Categorias Legíveis, Botões Fechar e Mobile',
+    description: 'Tela do Open Finance redesenhada com controles unificados, investimentos consolidados sem lotes zerados e dica recolhível; grade de categorias reorganizada em 2 colunas sem cortar nomes no lançamento; botões X padronizados em todas as modais e ajustes gerais de responsividade no celular.',
+    category: 'improvement',
+    version: '2.5.0',
+    published_at: '2026-12-13T21:25:00-03:00',
+    is_published: true
+  },
+  {
+    id: 'seed-upd-open-finance-pluggy-pwa',
+    title: 'Integração Open Finance (Pluggy / Meu Pluggy) e Suporte a App Instalável (PWA)',
+    description: 'Sincronize automaticamente conta corrente, cartão de crédito, saldo real, limite disponível e investimentos via Open Finance (Pluggy) com proteção anti-duplicatas, neutralização automática de transferências internas/RDB e suporte para instalar o Saldo Claro no celular como aplicativo.',
+    category: 'feature',
+    version: '2.4.0',
+    published_at: '2026-12-09T23:55:00-03:00',
+    is_published: true
+  },
   {
     id: 'seed-upd-hub-faturas-contas-patrimonio',
     title: 'Novo Hub de Faturas de Cartão, Saldos por Conta e Patrimônio Anual',
@@ -215,10 +261,10 @@ export function getCategoryMeta(category = 'feature') {
  */
 export function formatNewsGroupDate(isoDate) {
   if (!isoDate) return 'Recentes'
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localISODate(new Date())
   const y = new Date()
   y.setDate(y.getDate() - 1)
-  const yesterday = y.toISOString().slice(0, 10)
+  const yesterday = localISODate(y)
 
   try {
     const [year, month, day] = isoDate.split('-').map(Number)
@@ -253,7 +299,13 @@ export function groupUpdatesByDate(updates = []) {
   const groupsMap = new Map()
 
   updates.forEach((item) => {
-    const isoDate = item.published_at ? item.published_at.slice(0, 10) : '2026-10-13'
+    let isoDate = '2026-10-13'
+    if (item.published_at) {
+      const parsed = new Date(item.published_at)
+      isoDate = !Number.isNaN(parsed.getTime())
+        ? localISODate(parsed)
+        : String(item.published_at).slice(0, 10)
+    }
     if (!groupsMap.has(isoDate)) {
       groupsMap.set(isoDate, [])
     }
@@ -344,6 +396,8 @@ export async function fetchAppUpdates(userId = '') {
   }
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 /**
  * Marca uma atualização específica como lida pelo usuário.
  */
@@ -359,14 +413,16 @@ export async function markUpdateAsRead(userId, updateId) {
     localStorage.setItem(key, JSON.stringify(Array.from(set)))
   } catch {}
 
-  // Tenta persistir no Supabase (se a tabela existir)
-  try {
-    await supabase.from('user_update_reads').upsert({
-      user_id: userId,
-      update_id: updateId,
-      read_at: new Date().toISOString()
-    })
-  } catch {}
+  // Tenta persistir no Supabase apenas para registros com UUID válido da tabela app_updates
+  if (UUID_REGEX.test(String(updateId))) {
+    try {
+      await supabase.from('user_update_reads').upsert({
+        user_id: userId,
+        update_id: updateId,
+        read_at: new Date().toISOString()
+      })
+    } catch {}
+  }
 
   window.dispatchEvent(new Event('news-updated'))
 }
@@ -385,14 +441,17 @@ export async function markAllUpdatesAsRead(userId, updateIds = []) {
     localStorage.setItem(key, JSON.stringify(Array.from(set)))
   } catch {}
 
-  try {
-    const rows = updateIds.map((id) => ({
-      user_id: userId,
-      update_id: id,
-      read_at: new Date().toISOString()
-    }))
-    await supabase.from('user_update_reads').upsert(rows)
-  } catch {}
+  const uuidIds = updateIds.filter((id) => UUID_REGEX.test(String(id)))
+  if (uuidIds.length > 0) {
+    try {
+      const rows = uuidIds.map((id) => ({
+        user_id: userId,
+        update_id: id,
+        read_at: new Date().toISOString()
+      }))
+      await supabase.from('user_update_reads').upsert(rows)
+    } catch {}
+  }
 
   window.dispatchEvent(new Event('news-updated'))
 }

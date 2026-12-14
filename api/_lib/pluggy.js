@@ -486,12 +486,15 @@ export async function getPluggyInvestments(itemId, credentials) {
   try {
     const data = await pluggyAuthedFetch(`/investments${query}`, { credentials })
     const list = Array.isArray(data?.results) ? data.results : []
-    return list.map((inv) => ({
-      id: String(inv.id || ''),
-      name: String(inv.name || inv.code || 'Investimento').trim(),
-      type: String(inv.type || inv.subtype || '').trim(),
-      balance: Number(inv.balance ?? inv.amount ?? 0) || 0
-    }))
+    return list
+      .map((inv) => ({
+        id: String(inv.id || ''),
+        name: String(inv.name || inv.code || 'Investimento').trim(),
+        type: String(inv.type || inv.subtype || '').trim(),
+        balance: Number(inv.balance ?? inv.amount ?? 0) || 0
+      }))
+      .filter((inv) => inv.balance > 0.005)
+      .sort((a, b) => b.balance - a.balance)
   } catch {
     return []
   }

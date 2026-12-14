@@ -89,6 +89,46 @@ function formatSyncTimestamp(iso) {
   }
 }
 
+function cleanInvestmentName(rawName = '') {
+  let text = String(rawName || 'Investimento').replace(/\s+/g, ' ').trim()
+  // Remove sufixos societários longos que repetem em lotes de CDB/RDB (ex.: Nubank)
+  text = text
+    .replace(/\s*-\s*SOCIEDADE DE CR[EÉ]DITO,\s*FINANCIAMENTO E INVESTIMENTO/gi, '')
+    .replace(/\s*-\s*INSTITUI[CÇ][AÃ]O DE PAGAMENTO/gi, '')
+    .replace(/\s*-\s*BANCO M[UÚ]LTIPLO/gi, '')
+    .replace(/\bS\.?\s*A\.?\b/gi, '')
+    .replace(/\s+-\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  return text || 'Investimento'
+}
+
+function consolidateInvestments(rawList = []) {
+  const active = (Array.isArray(rawList) ? rawList : []).filter((inv) => Number(inv?.balance) > 0.005)
+  const grouped = new Map()
+
+  for (const inv of active) {
+    const cleanName = cleanInvestmentName(inv.name)
+    const key = cleanName.toLowerCase()
+    const amount = Number(inv.balance) || 0
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        id: inv.id || key,
+        name: cleanName,
+        type: inv.type || '',
+        balance: amount,
+        count: 1
+      })
+    } else {
+      const entry = grouped.get(key)
+      entry.balance = Number((entry.balance + amount).toFixed(2))
+      entry.count += 1
+    }
+  }
+
+  return Array.from(grouped.values()).sort((a, b) => b.balance - a.balance)
+}
+
 export function OpenFinanceConnect({
   updateItem = '',
   includeSandbox = false,
@@ -176,6 +216,8 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
 
   const [showManualInput, setShowManualInput] = useState(false)
   const [manualItemId, setManualItemId] = useState('')
+  const [tipExpanded, setTipExpanded] = useState(false)
+  const [expandedInvMap, setExpandedInvMap] = useState({})
 
   const [errorMessage, setErrorMessage] = useState('')
   const [lastResult, setLastResult] = useState(null)
@@ -404,20 +446,37 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
           </header>
 
           <div className="of-modal-body">
-            {/* Dica Meu Pluggy gratuito */}
-            <div className="of-tip-card">
-              <ShieldCheck size={18} className="of-tip-icon" />
-              <div className="of-tip-content">
-                <strong>Uso pessoal gratuito com Nubank (Meu Pluggy)</strong>
-                <p>
-                  Conecte seu Nubank em{' '}
-                  <a href="https://meu.pluggy.ai" target="_blank" rel="noreferrer">
-                    meu.pluggy.ai
-                  </a>
-                  , ative o conector <strong>MeuPluggy</strong> em <em>Customization → Connectors</em> no dashboard e selecione{' '}
-                  <strong>MeuPluggy</strong> ao clicar em <em>Conectar conta</em> abaixo.
-                </p>
-              </div>
+            {/* Dica Meu Pluggy gratuito (recolhível quando já existem conexões) */}
+            <div className={`of-tip-card ${connections.length > 0 && !tipExpanded ? 'is-collapsed' : ''}`}>
+              <button
+                type="button"
+                className="of-tip-toggle"
+                onClick={() => setTipExpanded((prev) => !prev)}
+                aria-expanded={connections.length === 0 || tipExpanded}
+              >
+                <span className="of-tip-toggle-left">
+                  <ShieldCheck size={17} className="of-tip-icon" />
+                  <strong>Uso pessoal gratuito com Nubank (Meu Pluggy)</strong>
+                </span>
+                {connections.length > 0 && (
+                  <span className="of-tip-toggle-chevron">
+                    <span>{tipExpanded ? 'Ocultar' : 'Como usar'}</span>
+                    {tipExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </span>
+                )}
+              </button>
+              {(connections.length === 0 || tipExpanded) && (
+                <div className="of-tip-content">
+                  <p>
+                    Conecte seu Nubank em{' '}
+                    <a href="https://meu.pluggy.ai" target="_blank" rel="noreferrer">
+                      meu.pluggy.ai
+                    </a>
+                    , ative o conector <strong>MeuPluggy</strong> em <em>Customization → Connectors</em> no dashboard e selecione{' '}
+                    <strong>MeuPluggy</strong> ao clicar em <em>Conectar conta</em> abaixo.
+                  </p>
+                </div>
+              )}
             </div>
 
             {!loading && !configured && (
@@ -503,11 +562,11 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                       ))}
                     </ul>
                   )}
-                  {lastResult.summary?.investmentsCount > 0 && (
+                  {lastResult.summary?.investmentsTotal > 0 && (
                     <p className="of-result-investments">
                       <PiggyBank size={14} />
                       <span>
-                        Investimentos / Caixinhas detectados ({lastResult.summary.investmentsCount}):{' '}
+                        Investimentos / Caixinhas:{' '}
                         <strong>{formatMoney(lastResult.summary.investmentsTotal)}</strong>
                       </span>
                     </p>
@@ -516,89 +575,91 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
               </div>
             )}
 
-            {/* Controles de sincronização e ação principal */}
-            <div className="of-controls-row">
-              <label className="of-field">
-                <span>Período para buscar</span>
-                <select
-                  value={days}
-                  onChange={(e) => setDays(Number(e.target.value))}
-                  disabled={isBusy}
-                >
-                  {DAY_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            {/* Painel unificado de controles de sincronização */}
+            <div className="of-toolbar-card">
+              <div className="of-controls-row">
+                <label className="of-field">
+                  <span>Período para buscar</span>
+                  <select
+                    value={days}
+                    onChange={(e) => setDays(Number(e.target.value))}
+                    disabled={isBusy}
+                  >
+                    {DAY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-              <div className="of-primary-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => handleOpenWidget('')}
-                  disabled={!canConnect || isBusy}
-                >
-                  <Link2 size={16} />
-                  <span>Conectar conta</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => setShowManualInput((prev) => !prev)}
-                  disabled={!canConnect || isBusy}
-                  title="Vincular diretamente usando o Item ID gerado no dashboard da Pluggy"
-                >
-                  <KeyRound size={15} />
-                  <span>Usar Item ID</span>
-                </button>
+                <div className="of-primary-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => handleOpenWidget('')}
+                    disabled={!canConnect || isBusy}
+                  >
+                    <Link2 size={16} />
+                    <span>Conectar conta</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-outline ${showManualInput ? 'active' : ''}`}
+                    onClick={() => setShowManualInput((prev) => !prev)}
+                    disabled={!canConnect || isBusy}
+                    title="Vincular diretamente usando o Item ID gerado no dashboard da Pluggy"
+                  >
+                    <KeyRound size={15} />
+                    <span>Usar Item ID</span>
+                  </button>
+                </div>
+              </div>
+
+              {showManualInput && (
+                <form className="of-manual-form" onSubmit={handleManualSubmit}>
+                  <input
+                    type="text"
+                    value={manualItemId}
+                    onChange={(e) => setManualItemId(e.target.value)}
+                    placeholder="Cole aqui o Item ID da Pluggy (ex.: 4f2a...)"
+                    disabled={isBusy}
+                    required
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={isBusy || !manualItemId.trim()}>
+                    {syncingItemId && syncingItemId === manualItemId.trim() ? (
+                      <>
+                        <Loader2 size={14} className="of-spin" />
+                        <span>Sincronizando...</span>
+                      </>
+                    ) : (
+                      <span>Vincular e sincronizar</span>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              <div className="of-toggles-group">
+                <label className="of-sandbox-toggle">
+                  <input
+                    type="checkbox"
+                    checked={skipProbableDuplicates}
+                    onChange={(e) => setSkipProbableDuplicates(e.target.checked)}
+                    disabled={isBusy}
+                  />
+                  <span>Ignorar lançamentos manuais/CSV já cadastrados (mesma data, valor e descrição)</span>
+                </label>
+                <label className="of-sandbox-toggle">
+                  <input
+                    type="checkbox"
+                    checked={includeSandbox}
+                    onChange={(e) => setIncludeSandbox(e.target.checked)}
+                    disabled={isBusy}
+                  />
+                  <span>Incluir conectores Sandbox da Pluggy (para testes)</span>
+                </label>
               </div>
             </div>
-
-            <div className="of-toggles-group">
-              <label className="of-sandbox-toggle">
-                <input
-                  type="checkbox"
-                  checked={skipProbableDuplicates}
-                  onChange={(e) => setSkipProbableDuplicates(e.target.checked)}
-                  disabled={isBusy}
-                />
-                <span>Ignorar lançamentos manuais/CSV já cadastrados (mesma data, valor e descrição)</span>
-              </label>
-              <label className="of-sandbox-toggle">
-                <input
-                  type="checkbox"
-                  checked={includeSandbox}
-                  onChange={(e) => setIncludeSandbox(e.target.checked)}
-                  disabled={isBusy}
-                />
-                <span>Incluir conectores Sandbox da Pluggy (para testes)</span>
-              </label>
-            </div>
-
-            {showManualInput && (
-              <form className="of-manual-form" onSubmit={handleManualSubmit}>
-                <input
-                  type="text"
-                  value={manualItemId}
-                  onChange={(e) => setManualItemId(e.target.value)}
-                  placeholder="Cole aqui o Item ID da Pluggy (ex.: 4f2a...)"
-                  disabled={isBusy}
-                  required
-                />
-                <button type="submit" className="btn btn-primary btn-sm" disabled={isBusy || !manualItemId.trim()}>
-                  {syncingItemId && syncingItemId === manualItemId.trim() ? (
-                    <>
-                      <Loader2 size={14} className="of-spin" />
-                      <span>Sincronizando...</span>
-                    </>
-                  ) : (
-                    <span>Vincular e sincronizar</span>
-                  )}
-                </button>
-              </form>
-            )}
 
             {/* Lista de conexões salvas */}
             <section className="of-connections-section">
@@ -638,15 +699,18 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                     const isMappingOpen = mappingItemId === conn.item_id
                     const remoteAccounts = remoteAccountsByItem[conn.item_id] || []
                     const itemDraft = mappingDrafts[conn.item_id] || {}
-                    const savedInvestments = conn.last_sync_summary?.investments || []
+                    const consolidatedInv = consolidateInvestments(conn.last_sync_summary?.investments || [])
+                    const investmentsTotal = Number(conn.last_sync_summary?.investmentsTotal) || 0
+                    const hasInvestments = investmentsTotal > 0 || consolidatedInv.length > 0
+                    const isInvOpen = Boolean(expandedInvMap[conn.item_id])
 
                     return (
                       <article key={conn.id || conn.item_id} className="of-connection-card">
-                        <div className="of-connection-row">
+                        <div className="of-connection-head">
                           <div className="of-connection-info">
                             <BankLogoBadge
                               accountName={conn.connector_name}
-                              size={40}
+                              size={42}
                             />
                             <div className="of-connection-meta">
                               <div className="of-connection-title-row">
@@ -655,86 +719,118 @@ export function OpenFinanceModal({ accounts = [], onClose, onSyncSuccess }) {
                                   {statusInfo.label}
                                 </span>
                               </div>
-                              <small>Última sync: {formatSyncTimestamp(conn.last_synced_at)}</small>
-                              {conn.last_sync_summary && (
-                                <small className="of-sync-stats">
-                                  {conn.last_sync_summary.accountsCount || 0} conta(s) • +
-                                  {conn.last_sync_summary.importedCount || 0} importada(s) na última execução
-                                  {conn.last_sync_summary.isProxyMeuPluggy ? ' • auto 24h via Meu Pluggy' : ''}
-                                </small>
-                              )}
+                              <div className="of-connection-meta-lines">
+                                <small>Última sync: {formatSyncTimestamp(conn.last_synced_at)}</small>
+                                {conn.last_sync_summary && (
+                                  <small className="of-sync-stats">
+                                    {conn.last_sync_summary.accountsCount || 0} conta(s) • +
+                                    {conn.last_sync_summary.importedCount || 0} importada(s)
+                                    {conn.last_sync_summary.isProxyMeuPluggy ? ' • auto 24h via Meu Pluggy' : ''}
+                                  </small>
+                                )}
+                              </div>
                             </div>
                           </div>
 
-                          <div className="of-connection-actions">
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              onClick={() => syncItem(conn.item_id, { triggerRefresh: true, connectorName: conn.connector_name })}
-                              disabled={isBusy || !canConnect}
-                            >
-                              <RefreshCw size={14} className={isSyncing ? 'of-spin' : ''} />
-                              <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() => handleReclassify(conn)}
-                              disabled={isBusy || !canConnect}
-                              title="Atualiza categoria, neutralidade (RDB/transferências) e fatura dos lançamentos já importados no período selecionado"
-                            >
-                              <Sparkles size={13} />
-                              <span>Reclassificar</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() => handleToggleMapping(conn.item_id)}
-                              disabled={isBusy || !canConnect}
-                              title="Escolher para qual conta ou cartão do Saldo Claro os lançamentos vão"
-                            >
-                              <SlidersHorizontal size={13} />
-                              <span>Contas</span>
-                              {isMappingOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() => handleOpenWidget(conn.item_id)}
-                              disabled={isBusy || !canConnect}
-                              title="Renovar consentimento ou atualizar credenciais no widget"
-                            >
-                              Reconectar
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm of-danger-btn"
-                              onClick={() => handleDisconnect(conn)}
-                              disabled={isBusy}
-                              title="Desvincular conexão (mantém transações já importadas)"
-                              aria-label={`Desvincular ${conn.connector_name}`}
-                            >
-                              {isDeleting ? <Loader2 size={14} className="of-spin" /> : <Trash2 size={14} />}
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            className="icon-btn danger of-disconnect-btn"
+                            onClick={() => handleDisconnect(conn)}
+                            disabled={isBusy}
+                            title="Desvincular conexão (mantém transações já importadas)"
+                            aria-label={`Desvincular ${conn.connector_name}`}
+                          >
+                            {isDeleting ? <Loader2 size={15} className="of-spin" /> : <Trash2 size={15} />}
+                          </button>
                         </div>
 
-                        {savedInvestments.length > 0 && (
+                        <div className="of-connection-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm of-sync-btn"
+                            onClick={() => syncItem(conn.item_id, { triggerRefresh: true, connectorName: conn.connector_name })}
+                            disabled={isBusy || !canConnect}
+                          >
+                            <RefreshCw size={14} className={isSyncing ? 'of-spin' : ''} />
+                            <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => handleReclassify(conn)}
+                            disabled={isBusy || !canConnect}
+                            title="Atualiza datas, categoria, neutralidade (RDB/transferências) e fatura dos lançamentos já importados"
+                          >
+                            <Sparkles size={13} />
+                            <span>Reclassificar</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-outline btn-sm ${isMappingOpen ? 'active' : ''}`}
+                            onClick={() => handleToggleMapping(conn.item_id)}
+                            disabled={isBusy || !canConnect}
+                            title="Escolher para qual conta ou cartão do Saldo Claro os lançamentos vão"
+                          >
+                            <SlidersHorizontal size={13} />
+                            <span>Contas</span>
+                            {isMappingOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => handleOpenWidget(conn.item_id)}
+                            disabled={isBusy || !canConnect}
+                            title="Renovar consentimento ou atualizar credenciais no widget"
+                          >
+                            Reconectar
+                          </button>
+                        </div>
+
+                        {hasInvestments && (
                           <div className="of-investments-box">
-                            <div className="of-investments-head">
-                              <span>
-                                <PiggyBank size={13} /> Investimentos / Caixinhas ({conn.last_sync_summary.investmentsCount})
+                            <button
+                              type="button"
+                              className="of-investments-head"
+                              onClick={() =>
+                                setExpandedInvMap((prev) => ({
+                                  ...prev,
+                                  [conn.item_id]: !prev[conn.item_id]
+                                }))
+                              }
+                              aria-expanded={isInvOpen}
+                            >
+                              <span className="of-investments-title">
+                                <PiggyBank size={14} />
+                                <span>Investimentos / Caixinhas</span>
+                                {consolidatedInv.length > 0 && (
+                                  <span className="of-inv-count-pill">
+                                    {consolidatedInv.length} {consolidatedInv.length === 1 ? 'ativo' : 'ativos'}
+                                  </span>
+                                )}
                               </span>
-                              <strong>{formatMoney(conn.last_sync_summary.investmentsTotal)}</strong>
-                            </div>
-                            <ul className="of-investments-list">
-                              {savedInvestments.slice(0, 5).map((inv) => (
-                                <li key={inv.id || inv.name}>
-                                  <span>{inv.name}</span>
-                                  <span>{formatMoney(inv.balance)}</span>
-                                </li>
-                              ))}
-                            </ul>
+                              <span className="of-investments-right">
+                                <strong>{formatMoney(investmentsTotal)}</strong>
+                                {consolidatedInv.length > 0 && (
+                                  isInvOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />
+                                )}
+                              </span>
+                            </button>
+
+                            {isInvOpen && consolidatedInv.length > 0 && (
+                              <ul className="of-investments-list">
+                                {consolidatedInv.slice(0, 8).map((inv) => (
+                                  <li key={inv.id || inv.name}>
+                                    <span className="of-inv-name" title={inv.name}>
+                                      {inv.name}
+                                      {inv.count > 1 && (
+                                        <em className="of-inv-lots"> ({inv.count} aplicações)</em>
+                                      )}
+                                    </span>
+                                    <strong className="of-inv-val">{formatMoney(inv.balance)}</strong>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                           </div>
                         )}
 
